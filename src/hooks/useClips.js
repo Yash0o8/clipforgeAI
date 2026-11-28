@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from './useApp.js';
+import * as clipService from '../services/clipService.js';
 import {
   ASPECT_RATIO_MAP,
   CAPTION_PRESET_MAP,
@@ -142,8 +143,12 @@ export function useClips({ projectId } = {}) {
       const ids = filtered.map((clip) => clip.id);
       if (ids.length === 0) return { succeeded: 0, failed: 0 };
 
-      if (action === 'select') setClipStatus(ids, CLIP_STATUS.SELECTED);
-      if (action === 'deselect') setClipStatus(ids, CLIP_STATUS.SUGGESTED);
+      if (action === 'select' || action === 'deselect') {
+        const status = action === 'select' ? CLIP_STATUS.SELECTED : CLIP_STATUS.SUGGESTED;
+        const results = await setClipStatus(ids, status);
+        const succeeded = results.filter((result) => result.status === 'fulfilled').length;
+        return { succeeded, failed: ids.length - succeeded };
+      }
       if (action === 'remove') {
         // One failure must not abort the rest of the batch, but the caller still
         // needs an accurate success/failure count to show in a toast.
@@ -203,9 +208,15 @@ export const DEFAULT_EXPORT_SETTINGS = {
 /** Build an editable draft from a persisted clip. */
 function toDraft(clip) {
   return {
+    // Read-only fields (id, transcript, posterSeed, timestamps) must travel with
+    // the draft: downloads and the karaoke overlay read them from this object.
+    ...clip,
     title: clip.title,
     startSec: clip.startSec,
     endSec: clip.endSec,
+    // Keep the draft self-describing: preview chips and export estimates read
+    // duration from the draft, not from the persisted clip object.
+    durationSec: round(clip.endSec - clip.startSec, 2),
     aspectRatio: clip.aspectRatio,
     caption: { ...clip.caption },
     export: { ...DEFAULT_EXPORT_SETTINGS, ...(clip.export ?? {}) },
@@ -241,6 +252,10 @@ export function useClipEditor(clipId) {
   const [draft, setDraft] = useState(() => (clip ? toDraft(clip) : null));
   const [savedAt, setSavedAt] = useState(null);
   const [isDirty, setIsDirty] = useState(false);
+  const draftRef = useRef(draft);
+  useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
 
   /** True when the draft differs from the persisted clip. */
   const dirty = isDirty && draft !== null;
@@ -289,37 +304,49 @@ export function useClipEditor(clipId) {
    */
   const setTrim = useCallback(
     (edge, value) => {
-      setDraft((current) => {
-        if (!current) return current;
+      if (!draft) return;
 
-        const snap = round(clamp(Number(value), bounds.minStart, bounds.sourceDuration), 2);
-        let startSec = current.startSec;
-        let endSec = current.endSec;
+      const snap = round(clamp(Number(value), bounds.minStart, bounds.sourceDuration), 2);
+      let startSec = draft.startSec;
+      let endSec = draft.endSec;
 
-        if (edge === 'start') startSec = snap;
-        else endSec = snap;
+      if (edge === 'start') startSec = snap;
+      else endSec = snap;
 
-        // Do not let the handles cross.
-        if (endSec - startSec < CLIP_LIMITS.MIN_DURATION) {
-          if (edge === 'start') startSec = Math.max(bounds.minStart, endSec - CLIP_LIMITS.MIN_DURATION);
-          else endSec = Math.min(bounds.sourceDuration, startSec + CLIP_LIMITS.MIN_DURATION);
-        }
+      // Do not let the handles cross.
+      if (endSec - startSec < CLIP_LIMITS.MIN_DURATION) {
+        if (edge === 'start') startSec = Math.max(bounds.minStart, endSec - CLIP_LIMITS.MIN_DURATION);
+        else endSec = Math.min(bounds.sourceDuration, startSec + CLIP_LIMITS.MIN_DURATION);
+      }
 
-        // Respect the platform ceiling.
-        if (endSec - startSec > CLIP_LIMITS.MAX_DURATION) {
-          if (edge === 'start') startSec = Math.max(bounds.minStart, endSec - CLIP_LIMITS.MAX_DURATION);
-          else endSec = Math.min(bounds.sourceDuration, startSec + CLIP_LIMITS.MAX_DURATION);
-        }
+      // Respect the platform ceiling.
+      if (endSec - startSec > CLIP_LIMITS.MAX_DURATION) {
+        if (edge === 'start') startSec = Math.max(bounds.minStart, endSec - CLIP_LIMITS.MAX_DURATION);
+        else endSec = Math.min(bounds.sourceDuration, startSec + CLIP_LIMITS.MAX_DURATION);
+      }
 
-        return { ...current, startSec, endSec };
-      });
+      // Pressing I/O on the current edge must not fake an unsaved change.
+      if (startSec === draft.startSec && endSec === draft.endSec) return;
+
+      setDraft((current) =>
+        current ? { ...current, startSec, endSec, durationSec: round(endSec - startSec, 2) } : current
+      );
       setIsDirty(true);
     },
-    [bounds.minStart, bounds.sourceDuration]
+    [draft, bounds.minStart, bounds.sourceDuration]
   );
 
   const setCaptionText = useCallback((text) => {
-    setDraft((current) => (current ? { ...current, caption: { ...current.caption, text } } : current));
+    setDraft((current) => {
+      if (!current) return current;
+      const caption = { ...current.caption, text };
+      // The main caption is the source of truth. Editing it updates every timed
+      // cue so preview and downloads cannot silently ignore the user's text.
+      if (caption.segments?.length) {
+        caption.segments = caption.segments.map((segment) => ({ ...segment, text }));
+      }
+      return { ...current, caption };
+    });
     setIsDirty(true);
   }, []);
 
@@ -373,31 +400,50 @@ export function useClipEditor(clipId) {
     setIsDirty(true);
   }, []);
 
-  /** Persist the draft. Any real change marks the clip `edited`. */
-  const save = useCallback(() => {
+  /**
+   * Persist the draft and reconcile with the server response.
+   *
+   * Render-only overrides stay out of this patch: a preview render must not
+   * rewrite the creator's saved HD settings. The server owns `durationSec` and
+   * the `edited`/`exported` status transition, so neither is forced here.
+   */
+  const save = useCallback(async () => {
     if (!draft || !clip) return null;
+    const requestDraft = draft;
 
-    const durationSec = round(draft.endSec - draft.startSec, 2);
     const patch = {
-      title: draft.title.trim() || clip.title,
-      startSec: round(draft.startSec, 2),
-      endSec: round(draft.endSec, 2),
-      durationSec,
-      aspectRatio: draft.aspectRatio,
-      caption: { ...draft.caption },
-      export: { ...draft.export },
-      viralScore: Math.max(0, Math.min(100, Number(draft.viralScore) || 0)),
-      hookBanner: draft.hookBanner || '',
-      keywords: Array.isArray(draft.keywords) ? draft.keywords : [],
-      hashtags: Array.isArray(draft.hashtags) ? draft.hashtags : [],
-      description: draft.description || '',
-      status: CLIP_STATUS.EDITED,
+      title: requestDraft.title.trim() || clip.title,
+      startSec: round(requestDraft.startSec, 2),
+      endSec: round(requestDraft.endSec, 2),
+      aspectRatio: requestDraft.aspectRatio,
+      caption: { ...requestDraft.caption },
+      export: { ...requestDraft.export },
+      viralScore: Math.max(0, Math.min(100, Number(requestDraft.viralScore) || 0)),
+      hookBanner: requestDraft.hookBanner || '',
+      keywords: Array.isArray(requestDraft.keywords) ? requestDraft.keywords : [],
+      hashtags: Array.isArray(requestDraft.hashtags) ? requestDraft.hashtags : [],
+      description: requestDraft.description || '',
     };
 
-    patchClip(clip.id, patch);
-    setSavedAt(new Date().toISOString());
-    setIsDirty(false);
-    return { ...clip, ...patch };
+    // Optimistic patch, then true acknowledgement. Dirty stays set until the
+    // API answers, so the footer never claims a failed save succeeded.
+    patchClip(clip.id, patch, { persist: false });
+    try {
+      const saved = await clipService.updateClip(clip.id, patch);
+      const reconciled = saved && typeof saved === 'object' ? saved : { ...clip, ...patch };
+      patchClip(clip.id, reconciled, { persist: false });
+      // Reconcile the editor only if the user did not type a newer edit while
+      // the request was in flight; otherwise keep that edit dirty.
+      if (draftRef.current === requestDraft) {
+        setDraft(toDraft(reconciled));
+        setIsDirty(false);
+      }
+      setSavedAt(new Date().toISOString());
+      return reconciled;
+    } catch (error) {
+      patchClip(clip.id, clip, { persist: false });
+      throw error;
+    }
   }, [draft, clip, patchClip]);
 
   /** A clip is exportable once its project has finished processing. */

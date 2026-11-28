@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Captions, Film, Pause, Play, Volume2, VolumeX } from 'lucide-react';
 import { CAPTION_PRESET_MAP } from '../../utils/constants.js';
 import { formatClock } from '../../utils/formatDuration.js';
@@ -40,10 +40,10 @@ function useElementSize(ref) {
  * user edits the caption the timings no longer apply, so words are spread
  * evenly across the clip instead.
  */
-function useCaptionWords(clip, captionText) {
+function useCaptionWords(clip, captionText, timingWindow = null) {
   return useMemo(() => {
-    const start = clip?.startSec ?? 0;
-    const end = clip?.endSec ?? start;
+    const start = timingWindow?.startSec ?? clip?.startSec ?? 0;
+    const end = timingWindow?.endSec ?? clip?.endSec ?? start;
     const text = (captionText ?? '').trim();
 
     if (!text) return [];
@@ -65,7 +65,7 @@ function useCaptionWords(clip, captionText) {
       cursor = wordEnd;
       return { text: token, startSec: wordStart, endSec: Math.max(wordStart + 0.03, wordEnd) };
     });
-  }, [clip?.startSec, clip?.endSec, clip?.transcript, captionText]);
+  }, [clip?.startSec, clip?.endSec, clip?.transcript, captionText, timingWindow?.startSec, timingWindow?.endSec]);
 }
 
 /** Deterministic hue per clip, so posters stay recognisable across reloads. */
@@ -108,15 +108,38 @@ function PosterFrame({ seed, label, sublabel, aspectValue }) {
   );
 }
 
+/** Reject `null`/`''`, which `Number()` would silently turn into a zero cue. */
+function finiteSeconds(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/** The currently active manual cue, shared by the overlay and a11y mirror. */
+function activeCaptionSegment(clip, currentTime) {
+  return (
+    (clip?.caption?.segments ?? []).find((segment) => {
+      const start = finiteSeconds(segment?.startSec);
+      const end = finiteSeconds(segment?.endSec);
+      return start !== null && end !== null && currentTime >= start && currentTime < end;
+    }) ?? null
+  );
+}
+
 /**
  * Caption overlay rendered inside the preview frame.
  * Renders nothing when the caption text is empty.
  */
-function CaptionOverlay({ clip, preset, captionText, caption, currentTime, frameWidth }) {
-  const words = useCaptionWords(clip, captionText);
+function CaptionOverlay({ clip, preset, captionText, caption, currentTime, frameWidth, position }) {
+  // Manual caption segments are now part of the preview, not just the export.
+  // The full caption remains the fallback outside any timed segment.
+  const activeSegment = useMemo(
+    () => activeCaptionSegment(clip, currentTime),
+    [clip, currentTime]
+  );
+  const displayText = activeSegment?.text?.trim() ? activeSegment.text : captionText;
+  const words = useCaptionWords(clip, displayText, activeSegment);
   const style = preset?.style ?? CAPTION_PRESET_MAP.clean.style;
 
-  if (!captionText?.trim()) return null;
+  if (!displayText?.trim()) return null;
 
   const fontSize = Math.max(9, style.size * frameWidth);
   const shared = {
@@ -132,10 +155,13 @@ function CaptionOverlay({ clip, preset, captionText, caption, currentTime, frame
     textShadow: style.shadow === 'none' ? undefined : style.shadow,
   };
 
+  // The user's vertical-position choice wins over the preset default so the
+  // preview matches what the export will actually burn in.
+  const anchorPosition = position || style.position || 'lower';
   const anchor =
-    style.position === 'top'
+    anchorPosition === 'top'
       ? 'items-start pt-[12%]'
-      : style.position === 'center' || style.position === 'divider'
+      : anchorPosition === 'center' || anchorPosition === 'divider'
         ? 'items-center'
         : 'items-end pb-[13%]';
 
@@ -186,7 +212,7 @@ function CaptionOverlay({ clip, preset, captionText, caption, currentTime, frame
             const active = index === activeIndex;
             const norm = word.text.toLowerCase().replace(/[^a-z0-9]/g, '');
             const isKeyword = keywordHighlight && norm && keywordSet.has(norm);
-            const activeColor = style.highlight || highlightColor;
+            const activeColor = caption?.highlightColor || style.highlight || highlightColor;
             return (
               <span
                 key={`${word.text}-${index}`}
@@ -211,7 +237,7 @@ function CaptionOverlay({ clip, preset, captionText, caption, currentTime, frame
         </p>
       ) : (
         <p className="inline max-w-full" style={shared}>
-          {renderHighlightedText(captionText)}
+          {renderHighlightedText(displayText)}
         </p>
       )}
     </div>
@@ -253,7 +279,9 @@ export function ClipPreview({
   seekTo,
   preset,
   captionText,
+  captionPosition,
   showCaptions = true,
+  onToggleCaptions,
   autoPlay = false,
   timeBase = 0,
   backgroundUrl = null,
@@ -266,11 +294,18 @@ export function ClipPreview({
 }) {
   const containerRef = useRef(null);
   const videoRef = useRef(null);
+  const captionDescriptionId = useId();
   const { width, height } = useElementSize(containerRef);
   const [muted, setMuted] = useState(false);
   const [showGuides, setShowGuides] = useState(false);
-  const [mediaError, setMediaError] = useState(false);
+  const [mediaErrorKey, setMediaErrorKey] = useState(null);
   const [retryKey, setRetryKey] = useState(0);
+
+  // A previous source failure must not paint a poster over a working render.
+  const sourceKey = `${sourceUrl ?? ''}|${retryKey}`;
+  const mediaError = mediaErrorKey === sourceKey;
+  const markMediaError = useCallback(() => setMediaErrorKey(sourceKey), [sourceKey]);
+  const clearMediaError = useCallback(() => setMediaErrorKey(null), []);
 
   const aspectValue = clip?.aspectRatio === '1:1' ? 1 : clip?.aspectRatio === '16:9' ? 16 / 9 : 9 / 16;
   const mode = renderMode ?? clip?.renderMode ?? clip?.export?.renderMode ?? 'default';
@@ -318,14 +353,18 @@ export function ClipPreview({
     } else {
       video.pause();
     }
-  }, [hasSource, isPlaying, clip, windowStart, windowEnd]);
+  }, [hasSource, isPlaying, clip, sourceUrl, windowStart, windowEnd]);
 
   /* --- External seek, driven by the timeline scrubber -------------------- */
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !hasSource || seekTo == null) return;
-    video.currentTime = Math.max(0, toMediaTime(seekTo));
-  }, [seekTo, hasSource, clip?.startSec, toMediaTime]);
+    // Accept both a plain time and a { time, seq } token; the token lets the
+    // editor repeat the same seek without React skipping the effect.
+    const time = typeof seekTo === 'object' ? seekTo.time : seekTo;
+    if (!Number.isFinite(Number(time))) return;
+    video.currentTime = Math.max(0, toMediaTime(Number(time)));
+  }, [seekTo, hasSource, sourceUrl, retryKey, toMediaTime]);
 
   /* --- Autoplay on open --------------------------------------------------- */
   // The ref guards against re-announcing on every clip change: this is a
@@ -339,28 +378,92 @@ export function ClipPreview({
     video.muted = true;
     setMuted(true);
     video.play().then(() => onPlayingChange?.(true)).catch(() => {});
-  }, [hasSource, autoPlay, windowStart, onPlayingChange]);
+  }, [hasSource, sourceUrl, retryKey, autoPlay, windowStart, onPlayingChange]);
 
   // Loop back to the clip start when the end is reached, and report the playhead.
+  // requestVideoFrameCallback gives frame-accurate updates only when the browser
+  // presents a new frame; `timeupdate` stays as the fallback for older browsers.
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !hasSource || !clip) return undefined;
 
     // Named distinctly from the `onTimeUpdate` prop to avoid self-recursion.
     const handleTimeUpdate = () => {
-      if (video.currentTime >= windowEnd) {
+      // A render with dead-air removal can be shorter than the clip window.
+      const effectiveEnd = Number.isFinite(video.duration) && video.duration > 0
+        ? Math.min(windowEnd, video.duration)
+        : windowEnd;
+      if (video.currentTime >= effectiveEnd) {
         video.currentTime = Math.max(0, windowStart);
       }
       onTimeUpdate?.(video.currentTime + timeBase);
     };
-    video.addEventListener('timeupdate', handleTimeUpdate);
-    return () => video.removeEventListener('timeupdate', handleTimeUpdate);
-  }, [hasSource, clip, onTimeUpdate, windowStart, windowEnd, timeBase]);
+    const handleEnded = () => onPlayingChange?.(false);
+
+    let frameCallback = null;
+    if (typeof video.requestVideoFrameCallback === 'function') {
+      const onFrame = () => {
+        handleTimeUpdate();
+        frameCallback = video.requestVideoFrameCallback(onFrame);
+      };
+      frameCallback = video.requestVideoFrameCallback(onFrame);
+    } else {
+      video.addEventListener('timeupdate', handleTimeUpdate);
+    }
+    video.addEventListener('ended', handleEnded);
+    return () => {
+      if (frameCallback != null && typeof video.cancelVideoFrameCallback === 'function') {
+        video.cancelVideoFrameCallback(frameCallback);
+      }
+      video.removeEventListener('timeupdate', handleTimeUpdate);
+      video.removeEventListener('ended', handleEnded);
+    };
+  }, [hasSource, clip, sourceUrl, retryKey, onTimeUpdate, onPlayingChange, windowStart, windowEnd, timeBase]);
+
+  // Stop decoding media the user cannot see: hidden tab or scrolled-off editor.
+  useEffect(() => {
+    if (!hasSource || !isPlaying) return undefined;
+    const video = videoRef.current;
+    if (!video) return undefined;
+
+    const pauseIfPlaying = () => {
+      if (video.paused) return;
+      video.pause();
+      onPlayingChange?.(false);
+    };
+    const onVisibility = () => {
+      if (document.hidden) pauseIfPlaying();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    let observer = null;
+    if (containerRef.current && typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => !entry.isIntersecting)) pauseIfPlaying();
+        },
+        { threshold: 0.05 }
+      );
+      observer.observe(containerRef.current);
+    }
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      observer?.disconnect();
+    };
+  }, [hasSource, isPlaying, onPlayingChange]);
 
   const sublabel =
     variant === 'poster'
       ? `${formatClock(clip?.startSec ?? 0)} – ${formatClock(clip?.endSec ?? 0)}`
       : null;
+
+  // A visual overlay is not exposed to assistive tech; mirror the active cue
+  // into a live region attached to the media element instead.
+  const spokenCaption = useMemo(() => {
+    const active = activeCaptionSegment(clip, currentTime);
+    return (active?.text || captionText || clip?.caption?.text || '').trim();
+  }, [clip, captionText, currentTime]);
 
   return (
     <div ref={containerRef} className={`relative flex h-full w-full items-center justify-center ${className}`}>
@@ -369,6 +472,11 @@ export function ClipPreview({
           className="relative overflow-hidden rounded-lg bg-black shadow-[0_18px_50px_-24px_rgba(0,0,0,0.9)]"
           style={{ width: frameWidth, height: frameHeight }}
         >
+          {showCaptions && spokenCaption && (
+            <p id={captionDescriptionId} className="sr-only" aria-live="polite">
+              Caption: {spokenCaption}
+            </p>
+          )}
           {showPoster ? (
             <PosterFrame
               seed={clip?.posterSeed ?? 0}
@@ -390,8 +498,17 @@ export function ClipPreview({
                       muted={muted}
                       className="absolute inset-0 size-full cursor-pointer object-cover"
                       aria-label={`Preview of ${clip?.title ?? 'clip'}`}
-                      onError={() => setMediaError(true)}
-                      onLoadedData={() => setMediaError(false)}
+                      aria-describedby={showCaptions && spokenCaption ? captionDescriptionId : undefined}
+                      onError={() => markMediaError()}
+                      onLoadedData={() => clearMediaError()}
+                      onEnded={() => onPlayingChange?.(false)}
+                      onLoadedMetadata={(event) => {
+                        // Some browsers ignore currentTime before metadata exists.
+                        const video = event.currentTarget;
+                        if (video.currentTime < windowStart || video.currentTime > windowEnd) {
+                          video.currentTime = Math.max(0, windowStart);
+                        }
+                      }}
                     />
                   </div>
                   <div className="relative overflow-hidden border-t border-white/10 bg-ink-950">
@@ -415,8 +532,16 @@ export function ClipPreview({
                     muted={muted}
                     className="absolute inset-0 size-full cursor-pointer object-contain"
                     aria-label={`Preview of ${clip?.title ?? 'clip'}`}
-                    onError={() => setMediaError(true)}
-                    onLoadedData={() => setMediaError(false)}
+                    aria-describedby={showCaptions && spokenCaption ? captionDescriptionId : undefined}
+                    onError={() => markMediaError()}
+                    onLoadedData={() => clearMediaError()}
+                    onEnded={() => onPlayingChange?.(false)}
+                    onLoadedMetadata={(event) => {
+                      const video = event.currentTarget;
+                      if (video.currentTime < windowStart || video.currentTime > windowEnd) {
+                        video.currentTime = Math.max(0, windowStart);
+                      }
+                    }}
                   />
                   {showFacecam ? (
                     <video
@@ -455,6 +580,7 @@ export function ClipPreview({
               preset={preset}
               caption={clip?.caption}
               captionText={captionText ?? clip?.caption?.text}
+              position={captionPosition ?? clip?.caption?.position}
               currentTime={currentTime}
               frameWidth={frameWidth}
             />
@@ -496,18 +622,36 @@ export function ClipPreview({
             </span>
           )}
 
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              setShowGuides((value) => !value);
-            }}
-            aria-label={showGuides ? 'Hide composition guides' : 'Show composition guides'}
-            title={showGuides ? 'Hide guides' : 'Guides'}
-            className="absolute top-2 right-2 z-30 rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white/80 hover:bg-black/70"
-          >
-            {showGuides ? 'Guides on' : 'Guides'}
-          </button>
+          <div className="absolute top-2 right-2 z-30 flex gap-1">
+            {onToggleCaptions && !renderReady && (
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onToggleCaptions();
+                }}
+                aria-label={showCaptions ? 'Hide captions' : 'Show captions'}
+                aria-pressed={showCaptions}
+                title={showCaptions ? 'Hide captions' : 'Show captions'}
+                className={`flex size-7 items-center justify-center rounded bg-black/55 text-white/80 transition-colors hover:bg-black/70 ${showCaptions ? 'text-brand-200' : ''}`}
+              >
+                <Captions aria-hidden className="size-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                setShowGuides((value) => !value);
+              }}
+              aria-label={showGuides ? 'Hide composition guides' : 'Show composition guides'}
+              aria-pressed={showGuides}
+              title={showGuides ? 'Hide guides' : 'Guides'}
+              className="rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white/80 hover:bg-black/70"
+            >
+              {showGuides ? 'Guides on' : 'Guides'}
+            </button>
+          </div>
 
           {hasSource && !mediaError && (
             <button
@@ -542,7 +686,7 @@ export function ClipPreview({
             <button
               type="button"
               onClick={() => {
-                setMediaError(false);
+                clearMediaError();
                 setRetryKey((value) => value + 1);
               }}
               className="rounded border border-white/20 px-1.5 py-0.5 font-medium text-white/70 transition-colors hover:border-white/40 hover:text-white"

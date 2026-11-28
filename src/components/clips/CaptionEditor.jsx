@@ -130,7 +130,8 @@ export function CaptionEditor({
     const clipEnd = toFiniteNumber(clipEndSec);
     const candidate =
       Number.isFinite(clipEnd) && clipEnd > 0 ? Math.min(clipEnd, start + 2) : start + 2;
-    const end = Math.max(start + ADD_SEGMENT_GAP, candidate);
+    // Never create a cue that starts after the clip and can never be previewed.
+    const end = Math.max(start + MIN_SEGMENT_GAP, Math.min(candidate, Number.isFinite(clipEnd) ? clipEnd : candidate));
     setInvalidEntry(null);
     onChangeSegments?.([
       ...(segments || []),
@@ -163,7 +164,11 @@ export function CaptionEditor({
         onChange={(event) => onChangeText(event.target.value)}
         disabled={disabled}
         maxLength={180}
-        hint="Keep it to one or two lines. Long captions are cut off on mobile."
+        hint={
+          segments?.length
+            ? 'Editing this updates all timed cues below. Keep it to one or two lines.'
+            : 'Keep it to one or two lines. Long captions are cut off on mobile.'
+        }
         placeholder="Write the caption that appears on the clip"
       />
 

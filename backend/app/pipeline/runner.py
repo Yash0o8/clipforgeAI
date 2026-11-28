@@ -11,10 +11,13 @@ frontend's PROCESSING_STAGES.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -28,6 +31,7 @@ from ..utils import (
     STAGE_KEYS,
     Segment,
     StageTracker,
+    WordTiming,
     new_id,
     segments_for_window,
     stable_hash,
@@ -40,6 +44,7 @@ from .analysis import (
     detect_audio_spikes,
     detect_dead_air_intervals,
     detect_face_tracks,
+    detect_frame_motion,
     detect_scene_cuts,
     suggest_facecam_box,
 )
@@ -131,6 +136,159 @@ def _clear_clips(session: Session, project_id: str) -> None:
     session.commit()
 
 
+# --- Cache + analyzer helpers -----------------------------------------------
+
+
+def _source_signature(project: Project, source: Path) -> str:
+    """Fingerprint for transcript/analysis reuse.
+
+    Size + mtime + probed duration is enough to detect a replaced file without
+    hashing a multi-gigabyte upload on every retry.
+    """
+    try:
+        stat = source.stat()
+        raw = "|".join(
+            [
+                project.id or "",
+                project.asset_path or "",
+                str(stat.st_size),
+                str(int(stat.st_mtime)),
+                f"{float(project.duration_sec or 0.0):.3f}",
+            ]
+        )
+    except OSError:
+        return ""
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _segments_from_payload(raw: Any) -> list[Segment]:
+    """Rebuild word-timed segments from a cached transcript payload."""
+    result: list[Segment] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        words: list[WordTiming] = []
+        for word in item.get("words") or []:
+            if not isinstance(word, dict):
+                continue
+            try:
+                words.append(
+                    WordTiming(
+                        start_sec=float(word.get("startSec", 0.0)),
+                        end_sec=float(word.get("endSec", 0.0)),
+                        text=str(word.get("text", "")),
+                    )
+                )
+            except (TypeError, ValueError):
+                continue
+        try:
+            result.append(
+                Segment(
+                    start_sec=float(item.get("startSec", 0.0)),
+                    end_sec=float(item.get("endSec", 0.0)),
+                    text=str(item.get("text", "")),
+                    speaker=item.get("speaker"),
+                    words=words,
+                )
+            )
+        except (TypeError, ValueError):
+            continue
+    return result
+
+
+def _analysis_cache_key(project: Project, settings: Settings) -> str:
+    """Invalidate cached analysis when the mode or detector toggles change."""
+    preset = (project.preset_id or "podcast").lower()
+    flags = (
+        "face" if settings.enable_face_tracking else "-",
+        "audio" if settings.enable_audio_spike_detection else "-",
+        "cuts" if settings.enable_scene_cut_detection else "-",
+        "motion" if settings.enable_frame_motion_detection else "-",
+        "dead" if settings.enable_dead_air_removal else "-",
+    )
+    return "|".join((preset, *flags))
+
+
+def _skip_visual_detectors(info: Any, settings: Settings) -> bool:
+    """Avoid frame decoders that cannot finish inside a sane time budget.
+
+    AV1/VP9/HEVC at or above 1080p can take several seconds to decode a single
+    seek. Scene-cut, motion and facecam detectors would all time out while
+    burning CPU, so the audio signals carry the highlight pass instead. This is
+    recorded in the diagnostics rather than silently pretending a detector ran.
+    """
+    pixels = int((info.width or 0) * (info.height or 0))
+    limit = int(getattr(settings, "analysis_skip_visual_above_pixels", 1920 * 1080))
+    slow = {
+        part.strip().lower()
+        for part in str(
+            getattr(settings, "analysis_slow_video_codecs", "av1,vp9,hevc,h265")
+        ).split(",")
+        if part.strip()
+    }
+    codec = str(getattr(info, "video_codec", "") or "").lower()
+    return pixels >= limit and codec in slow
+
+
+def _run_analysis_step(
+    executor: ThreadPoolExecutor,
+    name: str,
+    label: str,
+    fn: Callable[[Callable[[], bool]], Any],
+    *,
+    context: JobContext,
+    tracker: StageTracker,
+    processing_meta: dict[str, Any],
+    progress_fraction: float,
+) -> Any:
+    """Run one best-effort detector with its own budget and cancel callback.
+
+    Timeout is cooperative: a detector receives a cancel callback and exits at
+    its next sample when the budget expires. The worker thread is deliberately
+    not joined on timeout so it cannot stall the pipeline; ``shutdown(wait=False)``
+    by the caller reclaims it once it exits.
+    """
+    if context.should_cancel():
+        raise CancelledError("job cancelled")
+
+    step_cancel = threading.Event()
+    processing_meta["analysisStep"] = label
+    tracker.advance("highlights", progress_fraction)
+    context.report("highlights", tracker.progress)
+
+    def guarded() -> Any:
+        return fn(lambda: step_cancel.is_set() or context.should_cancel())
+
+    future = executor.submit(guarded)
+    try:
+        result = future.result(timeout=max(1.0, settings_timeout(context.settings)))
+    except FutureTimeoutError:
+        step_cancel.set()
+        logger.warning("analysis detector %s exceeded its time budget", name)
+        result = None
+    except CancelledError:
+        raise
+    except Exception:
+        logger.exception("analysis detector %s failed; continuing without it", name)
+        result = None
+
+    if context.should_cancel():
+        raise CancelledError("job cancelled")
+    processing_meta.setdefault("analysisDetectors", []).append(
+        {"name": name, "available": result is not None}
+    )
+    return result
+
+
+def settings_timeout(settings: Settings | None) -> float:
+    """Per-detector timeout from settings, with a safe floor."""
+    try:
+        value = float((settings or get_settings()).analysis_timeout_sec)
+    except (TypeError, ValueError):
+        value = 25.0
+    return max(1.0, value)
+
+
 # --- Audio extraction -------------------------------------------------------
 
 
@@ -190,14 +348,16 @@ def build_sfx_markers(
 ) -> list[dict[str, Any]]:
     """Build subtle SFX cues from spikes, fast cuts and keyword hits.
 
-    Times are clip-relative so the renderer can remap them after dead-air
-    removal. Impact cues win over whooshes, and whooshes over keyword pops, so
-    the limited number of mixed cues keeps the strongest signals.
+    Times are **absolute source seconds**, matching audio spikes, scene cuts,
+    face tracks and dead-air intervals. The renderer subtracts ``start_sec``
+    once and then remaps through any kept intervals; storing relative times here
+    used to apply that offset twice and dropped cues for every clip after 0s.
+    Impact cues win over whooshes, and whooshes over keyword pops, so the
+    limited number of mixed cues keeps the strongest signals.
     """
     settings = project_settings or {}
     start = float(candidate.start_sec or 0.0)
     end = float(candidate.end_sec or 0.0)
-    duration = max(0.1, end - start)
     raw: list[dict[str, Any]] = []
 
     spikes = settings.get("audioSpikes")
@@ -206,20 +366,20 @@ def build_sfx_markers(
             if not isinstance(spike, dict):
                 continue
             try:
-                t = float(spike.get("t", 0.0)) - start
+                t = float(spike.get("t", 0.0))
             except (TypeError, ValueError):
                 continue
-            if 0.0 <= t <= duration:
+            if start <= t <= end:
                 raw.append({"t": round(t, 3), "type": "impact", "source": "audio_spike"})
 
     cuts = settings.get("sceneCuts")
     if isinstance(cuts, list):
         for cut in cuts[:4]:
             try:
-                t = float(cut) - start
+                t = float(cut)
             except (TypeError, ValueError):
                 continue
-            if 0.0 <= t <= duration:
+            if start <= t <= end:
                 raw.append({"t": round(t, 3), "type": "whoosh", "source": "scene_cut"})
 
     keywords = {_sfx_token(word) for word in (getattr(candidate, "keywords", []) or [])}
@@ -232,10 +392,10 @@ def build_sfx_markers(
                 if len(key) < 3 or key not in keywords or key in used:
                     continue
                 try:
-                    t = float(getattr(word, "start_sec", 0.0)) - start
+                    t = float(getattr(word, "start_sec", 0.0))
                 except (TypeError, ValueError):
                     continue
-                if 0.0 <= t <= duration:
+                if start <= t <= end:
                     used.add(key)
                     raw.append({"t": round(t, 3), "type": "pop", "source": "keyword"})
                     if len(used) >= 4:
@@ -468,155 +628,349 @@ def run_processing(
         project.height = info.height
         session.commit()
 
-        if not info.has_audio:
+        project_settings = json.loads(project.settings_json or "{}")
+        signature = _source_signature(project, source)
+        cached_transcript: dict[str, Any] | None = None
+        if (
+            settings.analysis_cache_enabled
+            and signature
+            and project.source_signature == signature
+            and project.transcript_json
+        ):
+            try:
+                payload = json.loads(project.transcript_json)
+            except Exception:
+                payload = None
+            if isinstance(payload, dict) and payload.get("signature") == signature:
+                cached_transcript = payload
+
+        if not info.has_audio and cached_transcript is None:
             raise PipelineError(
                 "this file has no audio track, so there is nothing to transcribe. "
                 "ClipForge works on spoken content."
             )
 
-        extract_audio(source, temp_audio, cancel=context.should_cancel)
-        tracker.advance("audio", 1.0)
-        _apply_stage(session, project, job, tracker, "audio")
-        context.report("audio", tracker.progress)
+        # --- Stage 2/3: audio + transcript, cached first --------------------
+        if cached_transcript is not None:
+            tracker.advance("audio", 1.0)
+            _apply_stage(session, project, job, tracker, "audio")
+            context.report("audio", tracker.progress)
 
-        # --- Stage 3: transcript -------------------------------------------
-        tracker.start("transcript")
-        _apply_stage(session, project, job, tracker, "transcript")
-
-        run_settings = settings
-        project_settings = json.loads(project.settings_json or "{}")
-        transcription_hint = project_settings.get("transcriptionHint") or project_settings.get("transcription_hint")
-        if transcription_hint:
-            try:
-                run_settings = settings.model_copy(update={"transcription_hint": str(transcription_hint)})
-            except Exception:
-                run_settings = settings
-
-        quality = (
-            project_settings.get("transcriptionQuality")
-            or project_settings.get("transcription_quality")
-        )
-        plan = settings.transcription_plan(project.duration_sec, quality)
-        processing_meta.update(
-            {
-                "provider": plan["provider"],
-                "model": plan["model"],
-                "fastMode": plan["fastMode"],
-                "quality": plan["quality"],
-            }
-        )
-        logger.info(
-            "project %s transcription plan: model=%s beam=%s provider=%s fast=%s",
-            project_id,
-            plan["model"],
-            plan["beamSize"],
-            plan["provider"],
-            plan["fastMode"],
-        )
-
-        # Map transcript completion onto 0..1 of the stage.
-        reported = [0.0]
-
-        def on_transcribed(fraction: float) -> None:
-            frac = fraction
-            if frac <= 0.0:
-                frac = min(0.05, reported[0] + 0.002)
-            if frac < reported[0]:
-                frac = reported[0]
-            if frac > 0.98:
-                frac = 0.98
-            reported[0] = frac
-            processing_meta["transcriptProgress"] = round(frac * 100, 1)
-            processing_meta["processedSec"] = round(
-                frac * max(0.0, project.duration_sec or 0.0), 1
+            tracker.start("transcript")
+            segments = _segments_from_payload(cached_transcript.get("segments"))
+            meta = dict(cached_transcript.get("meta") or {})
+            meta.setdefault("wordCount", len(segments))
+            meta.setdefault("language", cached_transcript.get("language") or "unknown")
+            meta.setdefault("duration", project.duration_sec)
+            processing_meta.update(
+                {
+                    "transcriptProgress": 100.0,
+                    "processedSec": round(float(project.duration_sec or 0.0), 1),
+                    "wordCount": int(meta.get("wordCount") or 0),
+                    "provider": meta.get("provider") or "local",
+                    "model": cached_transcript.get("model") or meta.get("model"),
+                    "fastMode": bool(cached_transcript.get("fastMode") or meta.get("fastMode")),
+                    "reusedTranscript": True,
+                }
             )
-            tracker.advance("transcript", frac)
+            project.word_count = int(meta.get("wordCount") or 0)
+            tracker.advance("transcript", 1.0)
+            _apply_stage(session, project, job, tracker, "transcript")
             context.report("transcript", tracker.progress)
+            logger.info(
+                "project %s reused cached transcript (%d segments, %d words)",
+                project_id,
+                len(segments),
+                project.word_count,
+            )
+        else:
+            extract_audio(source, temp_audio, cancel=context.should_cancel)
+            tracker.advance("audio", 1.0)
+            _apply_stage(session, project, job, tracker, "audio")
+            context.report("audio", tracker.progress)
 
-        # Initial heartbeat to show activity during model load.
-        try:
-            on_transcribed(0.02)
-        except Exception:
-            pass
+            tracker.start("transcript")
+            _apply_stage(session, project, job, tracker, "transcript")
 
-        segments, meta = transcribe(
-            temp_audio,
-            run_settings,
-            on_progress=on_transcribed,
-            cancel=context.should_cancel,
-            plan=plan,
-        )
-        context.check_cancelled()
+            run_settings = settings
+            transcription_hint = project_settings.get("transcriptionHint") or project_settings.get("transcription_hint")
+            if transcription_hint:
+                try:
+                    run_settings = settings.model_copy(update={"transcription_hint": str(transcription_hint)})
+                except Exception:
+                    run_settings = settings
+
+            quality = (
+                project_settings.get("transcriptionQuality")
+                or project_settings.get("transcription_quality")
+            )
+            plan = settings.transcription_plan(project.duration_sec, quality)
+            processing_meta.update(
+                {
+                    "provider": plan["provider"],
+                    "model": plan["model"],
+                    "fastMode": plan["fastMode"],
+                    "quality": plan["quality"],
+                }
+            )
+            logger.info(
+                "project %s transcription plan: model=%s beam=%s provider=%s fast=%s",
+                project_id,
+                plan["model"],
+                plan["beamSize"],
+                plan["provider"],
+                plan["fastMode"],
+            )
+
+            reported = [0.0]
+
+            def on_transcribed(fraction: float) -> None:
+                frac = fraction
+                if frac <= 0.0:
+                    frac = min(0.05, reported[0] + 0.002)
+                if frac < reported[0]:
+                    frac = reported[0]
+                if frac > 0.98:
+                    frac = 0.98
+                reported[0] = frac
+                processing_meta["transcriptProgress"] = round(frac * 100, 1)
+                processing_meta["processedSec"] = round(
+                    frac * max(0.0, project.duration_sec or 0.0), 1
+                )
+                tracker.advance("transcript", frac)
+                context.report("transcript", tracker.progress)
+
+            try:
+                on_transcribed(0.02)
+            except Exception:
+                pass
+
+            segments, meta = transcribe(
+                temp_audio,
+                run_settings,
+                on_progress=on_transcribed,
+                cancel=context.should_cancel,
+                plan=plan,
+            )
+            context.check_cancelled()
+
+            project.word_count = int(meta["wordCount"])
+            processing_meta.update(
+                {
+                    "transcriptProgress": 100.0,
+                    "processedSec": round(float(project.duration_sec or 0.0), 1),
+                    "wordCount": int(meta["wordCount"]),
+                    "provider": meta.get("provider") or plan["provider"],
+                }
+            )
+            tracker.advance("transcript", 1.0)
+            _apply_stage(session, project, job, tracker, "transcript")
+            persist_progress("transcript", tracker.progress, force=True)
+            logger.info(
+                "project %s transcript: %d segments, %d words, lang=%s",
+                project_id,
+                len(segments),
+                meta["wordCount"],
+                meta["language"],
+            )
+
+            if settings.analysis_cache_enabled and signature:
+                project.source_signature = signature
+                project.transcript_json = json.dumps(
+                    {
+                        "version": 1,
+                        "signature": signature,
+                        "model": plan["model"],
+                        "fastMode": plan["fastMode"],
+                        "segments": [segment.to_dict() for segment in segments],
+                        "meta": meta,
+                    }
+                )
+                session.commit()
 
         if not segments:
-            # Silent gameplay/screen recordings are valid source material. Keep
-            # going and pick moments from audio spikes/scene cuts instead of
-            # failing the whole project at 32%.
             logger.info("project %s has no speech; using signal-only highlights", project_id)
             processing_meta["noSpeech"] = True
 
-        project.word_count = meta["wordCount"]
-        processing_meta.update(
-            {
-                "transcriptProgress": 100.0,
-                "processedSec": round(float(project.duration_sec or 0.0), 1),
-                "wordCount": int(meta["wordCount"]),
-                "provider": meta.get("provider") or plan["provider"],
-            }
-        )
-        tracker.advance("transcript", 1.0)
-        _apply_stage(session, project, job, tracker, "transcript")
-        persist_progress("transcript", tracker.progress, force=True)
-        logger.info(
-            "project %s transcript: %d segments, %d words, lang=%s",
-            project_id,
-            len(segments),
-            meta["wordCount"],
-            meta["language"],
-        )
-
-        # Optional mode analysis (best-effort, dependency-gated).
+        # --- Stage 4 prep: resilient, budgeted analysis ---------------------
         preset = (project.preset_id or "podcast").lower()
         analysis: dict[str, Any] = {}
-        try:
-            if preset in ("podcast", "gaming") and settings.enable_face_tracking:
-                analysis["faceTracks"] = detect_face_tracks(source, sample_fps=settings.face_tracking_sample_fps)
-                if preset == "gaming":
-                    facecam_box = suggest_facecam_box(analysis.get("faceTracks") or [])
-                    if facecam_box:
-                        analysis["facecamBoxSuggestion"] = facecam_box
-            # Audio spikes are cheap and useful for all modes.
-            if settings.enable_audio_spike_detection:
-                analysis["audioSpikes"] = detect_audio_spikes(source)
-            # Scene cuts help podcast punch-ins and gaming/split action selection.
-            if settings.enable_scene_cut_detection and preset in ("podcast", "gaming", "split_screen"):
-                analysis["sceneCuts"] = detect_scene_cuts(source)
-            # Dead-air removal is most useful for podcast/gaming pacing.
-            if settings.enable_dead_air_removal and preset in ("podcast", "gaming"):
-                analysis["deadAirIntervals"] = detect_dead_air_intervals(source)
-        except Exception:
-            logger.exception("optional analysis failed for project %s", project_id)
-        if analysis:
-            project_settings.update(analysis)
-            project.settings_json = json.dumps(project_settings)
-            session.commit()
+        analysis_key = _analysis_cache_key(project, settings)
+        cached_analysis: dict[str, Any] | None = None
+        if settings.analysis_cache_enabled and project.analysis_json and project.source_signature == signature:
+            try:
+                payload = json.loads(project.analysis_json)
+            except Exception:
+                payload = None
+            if (
+                isinstance(payload, dict)
+                and payload.get("signature") == signature
+                and payload.get("key") == analysis_key
+            ):
+                cached_analysis = payload
 
-        # --- Stage 4: highlights -------------------------------------------
         tracker.start("highlights")
         _apply_stage(session, project, job, tracker, "highlights")
 
-        signal_kwargs = {
-            "audio_spikes": project_settings.get("audioSpikes"),
-            "scene_cuts": project_settings.get("sceneCuts"),
-            "face_tracks": project_settings.get("faceTracks"),
+        if cached_analysis is not None:
+            analysis = dict(cached_analysis.get("analysis") or {})
+            processing_meta["reusedAnalysis"] = True
+            processing_meta["analysisStep"] = "Using cached analysis"
+            tracker.advance("highlights", 0.62)
+            context.report("highlights", tracker.progress)
+            logger.info("project %s reused cached signal analysis", project_id)
+        else:
+            analysis["analysisDiagnostics"] = {"steps": []}
+            skip_visual = _skip_visual_detectors(info, settings)
+
+            def mark_skipped(name: str) -> None:
+                processing_meta.setdefault("analysisDetectors", []).append(
+                    {"name": name, "available": False, "reason": "skipped-heavy-source"}
+                )
+
+            if skip_visual and (
+                settings.enable_scene_cut_detection or settings.enable_frame_motion_detection
+            ):
+                # Reflect the skipped frame scans in progress so the UI does not
+                # look stuck between the audio and pacing steps.
+                tracker.advance("highlights", 0.48)
+                context.report("highlights", tracker.progress)
+
+            executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="clipforge-analysis")
+            try:
+                if settings.enable_audio_spike_detection:
+                    spikes = _run_analysis_step(
+                        executor,
+                        "audioSpikes",
+                        "Scanning audio spikes",
+                        lambda cancel: detect_audio_spikes(source, cancel=cancel),
+                        context=context,
+                        tracker=tracker,
+                        processing_meta=processing_meta,
+                        progress_fraction=0.12,
+                    )
+                    if spikes is not None:
+                        analysis["audioSpikes"] = spikes
+
+                if settings.enable_scene_cut_detection and preset in ("podcast", "gaming", "split_screen") and not skip_visual:
+                    cuts = _run_analysis_step(
+                        executor,
+                        "sceneCuts",
+                        "Detecting scene changes",
+                        lambda cancel: detect_scene_cuts(source, cancel=cancel),
+                        context=context,
+                        tracker=tracker,
+                        processing_meta=processing_meta,
+                        progress_fraction=0.24,
+                    )
+                    if cuts is not None:
+                        analysis["sceneCuts"] = cuts
+                elif settings.enable_scene_cut_detection and preset in ("podcast", "gaming", "split_screen") and skip_visual:
+                    mark_skipped("sceneCuts")
+
+                if settings.enable_frame_motion_detection and not skip_visual:
+                    motion = _run_analysis_step(
+                        executor,
+                        "motionPeaks",
+                        "Mapping visual action",
+                        lambda cancel: detect_frame_motion(
+                            source,
+                            sample_fps=settings.analysis_frame_motion_fps,
+                            max_samples=settings.analysis_frame_motion_samples,
+                            cancel=cancel,
+                        ),
+                        context=context,
+                        tracker=tracker,
+                        processing_meta=processing_meta,
+                        progress_fraction=0.36,
+                    )
+                    if motion is not None:
+                        analysis["motionPeaks"] = motion
+                elif settings.enable_frame_motion_detection and skip_visual:
+                    mark_skipped("motionPeaks")
+
+                if settings.enable_dead_air_removal and preset in ("podcast", "gaming"):
+                    dead_air = _run_analysis_step(
+                        executor,
+                        "deadAirIntervals",
+                        "Checking pacing",
+                        lambda cancel: detect_dead_air_intervals(source, cancel=cancel),
+                        context=context,
+                        tracker=tracker,
+                        processing_meta=processing_meta,
+                        progress_fraction=0.48,
+                    )
+                    if dead_air is not None:
+                        analysis["deadAirIntervals"] = dead_air
+
+                # Face tracking is last: it is the most expensive detector and
+                # gameplay footage without a facecam rarely benefits from it.
+                if preset in ("podcast", "gaming") and settings.enable_face_tracking and not skip_visual:
+                    tracks = _run_analysis_step(
+                        executor,
+                        "faceTracks",
+                        "Locating facecam",
+                        lambda cancel: detect_face_tracks(
+                            source,
+                            sample_fps=settings.face_tracking_sample_fps,
+                            max_samples=settings.face_tracking_max_samples,
+                            cancel=cancel,
+                        ),
+                        context=context,
+                        tracker=tracker,
+                        processing_meta=processing_meta,
+                        progress_fraction=0.6,
+                    )
+                    if tracks is not None:
+                        analysis["faceTracks"] = tracks
+                        if preset == "gaming":
+                            facecam_box = suggest_facecam_box(tracks)
+                            if facecam_box:
+                                analysis["facecamBoxSuggestion"] = facecam_box
+                elif preset in ("podcast", "gaming") and settings.enable_face_tracking and skip_visual:
+                    mark_skipped("faceTracks")
+            finally:
+                executor.shutdown(wait=False, cancel_futures=True)
+
+        analysis["analysisDiagnostics"] = {
+            "steps": processing_meta.get("analysisDetectors") or []
         }
+        user_analysis = {k: v for k, v in analysis.items() if k != "analysisDiagnostics"}
+        if user_analysis:
+            project_settings.update(user_analysis)
+            project.settings_json = json.dumps(project_settings)
+        if settings.analysis_cache_enabled and signature:
+            project.source_signature = signature
+            project.analysis_json = json.dumps(
+                {
+                    "version": 1,
+                    "signature": signature,
+                    "key": analysis_key,
+                    "analysis": analysis,
+                }
+            )
+        session.commit()
+
+        # --- Stage 4: highlights -------------------------------------------
+        signal_kwargs = {
+            "audio_spikes": analysis.get("audioSpikes"),
+            "scene_cuts": analysis.get("sceneCuts"),
+            "face_tracks": analysis.get("faceTracks"),
+            "motion_peaks": analysis.get("motionPeaks"),
+            "dead_air_intervals": analysis.get("deadAirIntervals"),
+        }
+        tracker.advance("highlights", 0.78)
+        context.report("highlights", tracker.progress)
         candidates = top_candidates(
             segments,
             settings,
             count=settings.shortlist_size,
             min_duration=min_duration,
             max_duration=max_duration,
-            **signal_kwargs,
+            audio_spikes=signal_kwargs["audio_spikes"],
+            scene_cuts=signal_kwargs["scene_cuts"],
+            face_tracks=signal_kwargs["face_tracks"],
+            motion_peaks=signal_kwargs["motion_peaks"],
         )
         if not candidates:
             # No usable transcript windows: fall back to action/audio signals.
@@ -639,6 +993,8 @@ def run_processing(
         # Only the shortlist goes to the LLM. Without a key this is a no-op that
         # returns the same list, so the heuristic result is what gets used.
         # Silent clips have no text to judge, so skip the text-only ranker.
+        tracker.advance("highlights", 0.9)
+        context.report("highlights", tracker.progress)
         ranked = (
             rank_candidates(candidates, settings, max_clips=target_count or settings.default_clip_count)
             if segments
@@ -724,6 +1080,7 @@ def run_processing(
 
     tracker.finish()
     processing_meta["status"] = "complete"
+    processing_meta["analysisStep"] = None
     project = session.query(Project).filter(Project.id == project_id).first()
     if project is not None:
         project.status = "ready"
@@ -760,12 +1117,10 @@ def regenerate_clips(
     max_duration: float | None = None,
     target_count: int | None = None,
 ) -> dict[str, Any]:
-    """Re-run highlight detection without re-transcribing.
+    """Re-run highlight detection, reusing the cached transcript when valid.
 
-    Requires a transcript to already exist. The transcript is not persisted as a
-    project-level field, so this re-transcribes from the cached audio: cheap for
-    short clips, but it is the honest cost of not storing a second copy of every
-    transcript in the database.
+    ``run_processing`` checks the source fingerprint before transcribing, so a
+    regenerate on an unchanged upload only re-runs scoring and clip building.
     """
     settings: Settings = context.settings or get_settings()
 
@@ -804,7 +1159,10 @@ def recover_interrupted(session: Session) -> int:
 
     for job in stale:
         job.status = "failed"
-        job.error = "Interrupted by a server restart. Retry to continue."
+        job.error = (
+            "Interrupted by a server restart. Retry resumes from cached "
+            "transcript and analysis when available."
+        )
         job.updated_at = utcnow()
 
         project = session.query(Project).filter(Project.id == job.project_id).first()

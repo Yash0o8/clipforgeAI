@@ -14,6 +14,9 @@ import pytest
 from app.pipeline.render import (
     RenderError,
     RenderRequest,
+    _build_cues,
+    _build_filter_graph,
+    _keep_intervals,
     _parse_resolution,
     estimate_size_bytes,
     render_clip,
@@ -350,3 +353,153 @@ def test_probe_serialises_with_frontend_names(sample_video):
     assert "durationSec" in payload
     assert "hasAudio" in payload
     json.dumps(payload)  # must be JSON-safe
+
+
+# --- Export feature regressions ---------------------------------------------
+
+
+def test_preview_render_is_480p_and_playable(sample_video, tmp_path):
+    """Quick preview must really be a cheap 480-class encode, not an HD render."""
+    output = tmp_path / "quick-preview.mp4"
+
+    render_clip(
+        RenderRequest(
+            source=sample_video,
+            output=output,
+            start_sec=0.5,
+            end_sec=3.0,
+            aspect_ratio="16:9",
+            resolution="854x480",
+            preview=True,
+            burn_captions=False,
+        )
+    )
+
+    info = probe(output)
+    assert (info.width, info.height) == (854, 480)
+    assert info.has_video and info.has_audio
+    assert 2.0 <= info.duration_sec <= 3.2
+
+
+def test_auto_zoom_builds_punch_in_and_renders(sample_video, tmp_path):
+    """A spike at source 3.2s in a clip starting at 2s must punch in at 1.2s."""
+    request = RenderRequest(
+        source=sample_video,
+        output=tmp_path / "zoom.mp4",
+        start_sec=2.0,
+        end_sec=5.0,
+        aspect_ratio="9:16",
+        resolution="360x640",
+        burn_captions=False,
+        render_mode="gaming",
+        auto_zoom=True,
+        audio_spikes=[{"t": 3.2, "strength": 0.8}],
+    )
+
+    graph, _ = _build_filter_graph(request, 360, 640)
+    assert "crop=" in graph
+    assert r"between(t\,0.850\,2.150)" in graph
+
+    render_clip(request)
+    assert probe(request.output).has_video
+
+
+def test_face_tracked_auto_zoom_renders(sample_video, tmp_path):
+    """Face-tracking crop expressions must be escaped before ffmpeg sees them."""
+    request = RenderRequest(
+        source=sample_video,
+        output=tmp_path / "face-zoom.mp4",
+        start_sec=0.5,
+        end_sec=3.5,
+        aspect_ratio="9:16",
+        resolution="360x640",
+        burn_captions=False,
+        render_mode="podcast",
+        auto_zoom=True,
+        face_tracks=[
+            {"t": 1.0, "cx": 0.45, "cy": 0.38},
+            {"t": 3.0, "cx": 0.55, "cy": 0.42},
+        ],
+    )
+
+    graph, _ = _build_filter_graph(request, 360, 640)
+    assert "crop=iw*(" in graph
+    assert r"lt(t\,2.500)" in graph
+
+    render_clip(request)
+    assert probe(request.output).has_video
+
+
+def test_dead_air_removal_shortens_render_and_splits_captions(sample_video, tmp_path):
+    """Removed gaps must shrink the file and split, not delete, spanning cues."""
+    request = RenderRequest(
+        source=sample_video,
+        output=tmp_path / "no-dead-air.mp4",
+        start_sec=0.5,
+        end_sec=5.5,
+        aspect_ratio="16:9",
+        resolution="320x180",
+        burn_captions=True,
+        caption_text="Keep this caption visible",
+        dead_air_removal=True,
+        dead_air_intervals=[{"startSec": 2.0, "endSec": 4.0}],
+    )
+
+    keeps = _keep_intervals(request)
+    assert keeps == [(0.0, 1.5), (3.5, 5.0)]
+
+    cues = _build_cues(request, 320, 180, keeps=keeps)
+    assert len(cues) >= 2
+    assert cues[0].start < 0.2
+    assert cues[-1].end <= 3.1
+    assert all(cue.text == "Keep this caption visible" for cue in cues)
+
+    render_clip(request)
+    info = probe(request.output)
+    assert info.has_video
+    assert 2.4 <= info.duration_sec <= 3.4
+
+
+def test_watermark_drawtext_is_controlled_by_the_render_flag(sample_video, tmp_path):
+    request = RenderRequest(
+        source=sample_video,
+        output=tmp_path / "branded.mp4",
+        start_sec=0.5,
+        end_sec=2.5,
+        aspect_ratio="16:9",
+        resolution="320x180",
+        burn_captions=False,
+        watermark_text="ClipForge Free",
+    )
+
+    branded, _ = _build_filter_graph(request, 320, 180)
+    assert "drawtext=text='ClipForge Free'" in branded
+
+    request.watermark_text = None
+    clean, _ = _build_filter_graph(request, 320, 180)
+    assert "drawtext" not in clean
+
+
+def test_facecam_pip_overlay_renders_in_gaming_mode(sample_video, tmp_path):
+    """The manual facecam asset must survive into the encoded file."""
+    request = RenderRequest(
+        source=sample_video,
+        output=tmp_path / "facecam.mp4",
+        start_sec=0.5,
+        end_sec=3.0,
+        aspect_ratio="16:9",
+        resolution="320x180",
+        burn_captions=False,
+        render_mode="gaming",
+        facecam_enabled=True,
+        facecam_source=sample_video,
+        facecam_box={"x": 0.7, "y": 0.05, "w": 0.25, "h": 0.25},
+    )
+
+    graph, _ = _build_filter_graph(request, 320, 180)
+    assert "overlay=" in graph
+
+    render_clip(request)
+    info = probe(request.output)
+    assert (info.width, info.height) == (320, 180)
+    assert info.has_video

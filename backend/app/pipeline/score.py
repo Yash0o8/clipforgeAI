@@ -436,6 +436,7 @@ def score_windows(
     audio_spikes: list[dict[str, Any]] | None = None,
     scene_cuts: list[float] | None = None,
     face_tracks: list[dict[str, Any]] | None = None,
+    motion_peaks: list[dict[str, Any]] | None = None,
 ) -> list[Candidate]:
     """Score every candidate window and return them sorted best-first."""
     if not segments:
@@ -494,9 +495,24 @@ def score_windows(
                 except Exception:
                     continue
             components["face"] = _clamp01(_squash(face_hits, 3.0, 1.0))
+        if motion_peaks:
+            motion_hits = 0
+            motion_strength = 0.0
+            for peak in motion_peaks:
+                try:
+                    ts = float(peak.get("t", 0.0))
+                    if start <= ts <= end:
+                        motion_hits += 1
+                        motion_strength += float(peak.get("strength", 0.0))
+                except Exception:
+                    continue
+            components["motion"] = _clamp01(
+                _squash(motion_hits, 2.0, 1.1) * 0.65
+                + _squash(motion_strength, 12.0, 0.9) * 0.35
+            )
 
         weighted = sum(WEIGHTS.get(key, 0.0) * value for key, value in components.items() if key in WEIGHTS)
-        extra_keys = [k for k in ("audio", "visual", "face") if k in components]
+        extra_keys = [k for k in ("audio", "visual", "face", "motion") if k in components]
         if extra_keys:
             extra = sum(components[k] for k in extra_keys) / len(extra_keys)
             weighted = 0.85 * weighted + 0.15 * extra
@@ -553,6 +569,7 @@ def top_candidates(
     audio_spikes: list[dict[str, Any]] | None = None,
     scene_cuts: list[float] | None = None,
     face_tracks: list[dict[str, Any]] | None = None,
+    motion_peaks: list[dict[str, Any]] | None = None,
 ) -> list[Candidate]:
     """Score then shortlist. The main entry point for the heuristic pass."""
     candidates = score_windows(
@@ -563,8 +580,15 @@ def top_candidates(
         audio_spikes=audio_spikes,
         scene_cuts=scene_cuts,
         face_tracks=face_tracks,
+        motion_peaks=motion_peaks,
     )
     return shortlist(candidates, settings, count=count)
+
+
+def _clock(seconds: float) -> str:
+    """Short mm:ss label for hook lines."""
+    total = max(0, int(round(float(seconds or 0.0))))
+    return f"{total // 60:02d}:{total % 60:02d}"
 
 
 def signal_only_candidates(
@@ -577,13 +601,17 @@ def signal_only_candidates(
     audio_spikes: list[dict[str, Any]] | None = None,
     scene_cuts: list[float] | None = None,
     face_tracks: list[dict[str, Any]] | None = None,
+    motion_peaks: list[dict[str, Any]] | None = None,
+    dead_air_intervals: list[dict[str, Any]] | None = None,
 ) -> list[Candidate]:
     """Build clip windows from action signals when a video has no speech.
 
     Gaming/screen-recording clips are often completely silent. Failing those
-    projects is worse than producing a decent silent edit: audio spikes, scene
-    cuts and face tracks still identify exciting moments. When none of those are
-    available, evenly spaced windows are used as a last resort.
+    projects is worse than producing a decent silent edit. Audio spikes, scene
+    cuts, sampled frame motion and facecam hits are merged into one intensity
+    timeline; nearby events are clustered so one burst produces one clip rather
+    than five overlapping ones. When every detector is unavailable, evenly
+    spaced windows remain the last resort.
     """
     source_duration = float(source_duration or 0.0)
     if source_duration <= 0:
@@ -593,61 +621,177 @@ def signal_only_candidates(
     max_duration = max_duration or settings.clip_max_duration
     target = min(max(settings.clip_target_duration, min_duration), max_duration)
 
-    spikes = [s for s in (audio_spikes or []) if isinstance(s, dict)]
-    cuts = [float(c) for c in (scene_cuts or []) if isinstance(c, (int, float))]
-    faces = [t for t in (face_tracks or []) if isinstance(t, dict)]
+    events: list[dict[str, Any]] = []
+    for spike in (audio_spikes or []):
+        if not isinstance(spike, dict):
+            continue
+        try:
+            t = float(spike.get("t", 0.0))
+            strength = _clamp01(float(spike.get("strength", 0.0) or 0.0) * 4.0)
+        except (TypeError, ValueError):
+            continue
+        events.append(
+            {
+                "t": t,
+                "kind": "audio",
+                "label": "Audio spike",
+                "weight": 0.85 + 0.35 * strength,
+                "strength": strength,
+            }
+        )
+    for cut in (scene_cuts or []):
+        try:
+            t = float(cut)
+        except (TypeError, ValueError):
+            continue
+        events.append({"t": t, "kind": "scene", "label": "Scene change", "weight": 0.8, "strength": 0.8})
+    for peak in (motion_peaks or []):
+        if not isinstance(peak, dict):
+            continue
+        try:
+            t = float(peak.get("t", 0.0))
+            strength = _clamp01(float(peak.get("strength", 0.0) or 0.0) / 25.0)
+        except (TypeError, ValueError):
+            continue
+        events.append(
+            {
+                "t": t,
+                "kind": "motion",
+                "label": "Visual action",
+                "weight": 0.7 + 0.3 * strength,
+                "strength": strength,
+            }
+        )
+    for track in (face_tracks or []):
+        if not isinstance(track, dict):
+            continue
+        try:
+            t = float(track.get("t", 0.0))
+            confidence = _clamp01(float(track.get("confidence", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            continue
+        events.append(
+            {
+                "t": t,
+                "kind": "face",
+                "label": "Facecam reaction",
+                "weight": 0.55 + 0.2 * confidence,
+                "strength": confidence,
+            }
+        )
 
-    anchors: list[tuple[float, float]] = []
-    for spike in spikes:
-        try:
-            anchors.append((float(spike.get("t", 0.0)), 0.5 + min(1.0, float(spike.get("strength", 0.0)))))
-        except (TypeError, ValueError):
-            continue
-    anchors.extend((cut, 0.8) for cut in cuts)
-    for track in faces:
-        try:
-            anchors.append((float(track.get("t", 0.0)), 0.6))
-        except (TypeError, ValueError):
-            continue
-    if not anchors:
+    if not events:
         step = max(target, min_duration)
         t = step / 2
         while t + min_duration <= source_duration:
-            anchors.append((t, 0.35))
+            events.append(
+                {"t": t, "kind": "fallback", "label": "Action moment", "weight": 0.35, "strength": 0.35}
+            )
             t += step
 
+    events = [event for event in events if 0.0 <= event["t"] <= source_duration]
+    events.sort(key=lambda event: event["t"])
+    cluster_gap = max(3.0, target / 4.0)
+    clusters: list[list[dict[str, Any]]] = []
+    for event in events:
+        if clusters and event["t"] - clusters[-1][-1]["t"] <= cluster_gap:
+            clusters[-1].append(event)
+        else:
+            clusters.append([event])
+
+    dead_air = [
+        interval
+        for interval in (dead_air_intervals or [])
+        if isinstance(interval, dict)
+    ]
+
     candidates: list[Candidate] = []
-    for index, (anchor, anchor_strength) in enumerate(anchors):
-        start = max(0.0, min(source_duration - min_duration, anchor - target / 2))
+    for index, cluster in enumerate(clusters):
+        anchor = max(cluster, key=lambda event: event["weight"])
+        anchor_time = anchor["t"]
+        start = max(0.0, min(source_duration - min_duration, anchor_time - target / 2))
         end = min(source_duration, start + target)
         if end - start < min_duration:
             continue
 
-        hits = 0
-        strength = 0.0
-        for spike in spikes:
+        audio_hits = 0
+        audio_strength = 0.0
+        cut_hits = 0
+        face_hits = 0
+        face_confidence = 0.0
+        motion_hits = 0
+        motion_strength = 0.0
+        kind_weights: dict[str, float] = {}
+        for event in cluster:
+            kind_weights[event["kind"]] = kind_weights.get(event["kind"], 0.0) + event["weight"]
+            if event["t"] < start or event["t"] > end:
+                continue
+            if event["kind"] == "audio":
+                audio_hits += 1
+                audio_strength += event["strength"]
+            elif event["kind"] == "scene":
+                cut_hits += 1
+            elif event["kind"] == "face":
+                face_hits += 1
+                face_confidence += event["strength"]
+            elif event["kind"] == "motion":
+                motion_hits += 1
+                motion_strength += event["strength"]
+
+        components = {
+            "audio": _clamp01(_squash(audio_hits, 1.5, 1.3) * 0.65 + _squash(audio_strength, 1.0, 1.1) * 0.35),
+            "visual": _clamp01(_squash(cut_hits, 1.5, 1.2)),
+            "face": _clamp01(_squash(face_hits, 2.0, 1.0) * 0.6 + _squash(face_confidence, 1.2, 1.0) * 0.4),
+            "motion": _clamp01(_squash(motion_hits, 1.5, 1.2) * 0.6 + _squash(motion_strength, 1.0, 1.0) * 0.4),
+        }
+        if not any(components.values()):
+            # The anchor itself is still evidence even if later clamping removed
+            # the raw values (e.g. strength exactly zero).
+            components[anchor["kind"] if anchor["kind"] in components else "visual"] = anchor["weight"]
+
+        variety = sum(1 for value in components.values() if value > 0.05) / len(components)
+        signal_score = sum(components.values()) / len(components)
+        dead_fraction = 0.0
+        for interval in dead_air:
             try:
-                t = float(spike.get("t", 0.0))
+                silence_start = float(interval.get("startSec", 0.0))
+                silence_end = float(interval.get("endSec", 0.0))
             except (TypeError, ValueError):
                 continue
-            if start <= t <= end:
-                hits += 1
-                strength += float(spike.get("strength", 0.0) or 0.0)
-        cut_hits = sum(1 for cut in cuts if start <= cut <= end)
-        face_hits = sum(
-            1
-            for track in faces
-            if start <= float(track.get("t", 0.0) or 0.0) <= end
+            overlap = max(0.0, min(end, silence_end) - max(start, silence_start))
+            dead_fraction += overlap / max(0.1, end - start)
+        anchor_weight = max(event["weight"] for event in cluster)
+        score = round(
+            _clamp01(
+                0.5 * signal_score
+                + 0.2 * variety
+                + 0.3 * anchor_weight
+                - 0.25 * min(1.0, dead_fraction)
+            )
+            * 100,
+            1,
         )
-        components = {
-            "audio": _clamp01(_squash(hits, 2.0, 1.2) * 0.7 + _squash(strength, 1.5, 0.8) * 0.3),
-            "visual": _clamp01(_squash(cut_hits, 2.0, 1.1)),
-            "face": _clamp01(_squash(face_hits, 3.0, 1.0)),
-        }
-        signal_score = sum(components.values()) / len(components)
-        score = round(_clamp01(0.65 * signal_score + 0.35 * anchor_strength) * 100, 1)
-        title = f"Action moment {index + 1}"
-        hook = "Auto-selected from action and audio spikes"
+
+        dominant_kind = max(kind_weights, key=kind_weights.get) if kind_weights else anchor["kind"]
+        label = {
+            "audio": "Audio spike",
+            "scene": "Scene change",
+            "motion": "Visual action",
+            "face": "Facecam reaction",
+        }.get(dominant_kind, "Action moment")
+        title = f"{label} {_clock(anchor_time)}"
+        secondary = [
+            {"audio": "audio", "scene": "scene changes", "motion": "visual motion", "face": "facecam"}[kind]
+            for kind in kind_weights
+            if kind != dominant_kind and kind in ("audio", "scene", "motion", "face")
+        ]
+        if variety >= 0.5 and secondary:
+            detail = f"aligned with {', '.join(sorted(secondary))}"
+        elif dead_fraction > 0.05:
+            detail = "quiet gaps trimmed from the window"
+        else:
+            detail = label.lower()
+        hook = f"{label} at {_clock(anchor_time)} — {detail}."
         candidates.append(
             Candidate(
                 start_sec=round(start, 2),
@@ -660,7 +804,7 @@ def signal_only_candidates(
                 hook=hook,
                 caption=title,
                 viral_score=int(max(0, min(100, score))),
-                keywords=[],
+                keywords=[dominant_kind, "highlight", "action"],
                 hashtags=["#shorts", "#clipforge"],
                 description=hook,
             )

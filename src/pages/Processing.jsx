@@ -60,6 +60,7 @@ export function ProcessingPage() {
     eta,
     elapsedSec,
     transcription,
+    analysis,
     sourceDurationSec,
     lastUpdateAgeSec,
   } = processing;
@@ -121,6 +122,12 @@ export function ProcessingPage() {
   const processedSec = transcription?.processedSec ?? 0;
   const showTranscriptDetail =
     !completed && !stopped && (transcription?.active || transcriptPercent > 0);
+  const showAnalysisDetail =
+    !completed && !stopped && (analysis?.active || Boolean(analysis?.step));
+  const analysisLabel =
+    (analysis?.noSpeech && 'No speech detected — using audio, scene changes and visual motion')
+    || analysis?.step
+    || 'Finding highlights';
   const provider = transcription?.provider || 'local';
   const model = transcription?.model || project?.settings?.whisperModel || 'Whisper';
   const fastMode = Boolean(transcription?.fastMode);
@@ -211,12 +218,31 @@ export function ProcessingPage() {
                     </span>
                   </div>
                   <ProgressBar value={transcriptPercent} label="Transcript progress" showValue />
+                  {transcription?.reused && (
+                    <p role="status" className="mt-2 text-[11px] text-faint">
+                      Transcript reused from cache — this retry skipped re-transcription.
+                    </p>
+                  )}
                   {stalled && (
                     <p role="status" className="mt-2 text-[11px] text-warning">
                       No update for {lastUpdateAgeSec}s. The worker may still be loading the
                       model or encoding a long segment — progress resumes automatically.
                     </p>
                   )}
+                </div>
+              )}
+
+              {showAnalysisDetail && (
+                <div className="rounded-lg border border-line bg-ink-900/60 px-4 py-3 text-left">
+                  <p className="flex items-center gap-1.5 text-[12px] font-medium text-primary">
+                    <Sparkles aria-hidden className="size-3.5 text-brand-400" />
+                    {analysisLabel}
+                  </p>
+                  <p className="mt-1 text-[11.5px] leading-relaxed text-faint">
+                    {analysis?.reused
+                      ? 'Using cached signal analysis — no need to scan the source again.'
+                      : 'Scoring audio spikes, scene changes, visual motion and facecam hits.'}
+                  </p>
                 </div>
               )}
             </div>

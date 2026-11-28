@@ -6,6 +6,12 @@ import { Panel, PanelHeader } from '../common/Panel.jsx';
 import { ASPECT_RATIOS, ASPECT_RATIO_MAP, EXPORT_FORMATS, EXPORT_RESOLUTIONS, RENDER_MODES } from '../../utils/constants.js';
 import { formatBytes } from '../../utils/formatDuration.js';
 
+const PREVIEW_RESOLUTIONS = {
+  '9:16': '480x854',
+  '1:1': '480x480',
+  '16:9': '854x480',
+};
+
 /** Estimated output size from bitrate heuristics. */
 function estimateSize({ durationSec, width, height }) {
   // ~0.09 bits per pixel per second is a reasonable H.264 average for social.
@@ -213,7 +219,7 @@ export function ExportSettings({
           <Toggle
             id="preview-render"
             checked={Boolean(settings.preview)}
-            onChange={(value) => onChange({ preview: value, resolution: value ? '480x854' : settings.resolution, frameRate: value ? 30 : (settings.frameRate || 30) })}
+            onChange={(value) => onChange({ preview: value, resolution: value ? (PREVIEW_RESOLUTIONS[aspectRatio] ?? PREVIEW_RESOLUTIONS['9:16']) : settings.resolution, frameRate: value ? 30 : (settings.frameRate || 30) })}
             label="Quick preview (480p)"
             description="Fast low-res approval render before HD export."
           />
@@ -239,7 +245,7 @@ export function ExportSettings({
             checked={Boolean(settings.autoZoom)}
             onChange={(value) => onChange({ autoZoom: value })}
             label="Auto zoom"
-            description="Subtle zoom punch-ins for podcast/gaming moments."
+            description="Subtle zoom punch-ins for podcast/gaming moments. The final crop appears in the approval preview and export."
           />
           <Toggle
             id="dead-air"
@@ -260,7 +266,14 @@ export function ExportSettings({
             checked={Boolean(settings.facecamEnabled)}
             onChange={(value) => onChange({ facecamEnabled: value })}
             label="Facecam PiP"
-            description="Overlay facecam for gaming mode (manual asset)."
+            disabled={settings.renderMode !== 'gaming' || vaultItems.length === 0}
+            description={
+              settings.renderMode !== 'gaming'
+                ? 'Select gaming render mode first.'
+                : vaultItems.length === 0
+                  ? 'Add a facecam/video asset to the vault first.'
+                  : 'Overlay facecam for gaming mode (manual asset).'
+            }
           />
         </div>
 

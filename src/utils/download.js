@@ -61,54 +61,79 @@ export function slugify(value, fallback = 'clip') {
   return slug || fallback;
 }
 
-/** Build an SRT caption track, either from the single caption or per sentence. */
-export function buildSrt(clip) {
-  const caption = clip?.caption ?? {};
-  const text = (caption.text ?? '').trim();
+/** `null` and `''` must not become a zero-length cue at the start of the clip. */
+function finiteSeconds(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
 
+/** Manual cues win; otherwise fall back to the single caption or transcript. */
+function captionCues(clip) {
+  const caption = clip?.caption ?? {};
+  const segments = Array.isArray(caption.segments)
+    ? caption.segments
+        .filter((segment) =>
+          segment?.text?.trim() && finiteSeconds(segment.startSec) !== null && finiteSeconds(segment.endSec) !== null
+        )
+        .map((segment) => ({
+          startSec: finiteSeconds(segment.startSec),
+          endSec: finiteSeconds(segment.endSec),
+          text: String(segment.text).trim(),
+        }))
+    : [];
+
+  if (segments.length) return segments;
+
+  const text = (caption.text ?? '').trim();
   if (text) {
-    return [
-      '1',
-      `${srtTimestamp(caption.startSec ?? clip.startSec)} --> ${srtTimestamp(
-        caption.endSec ?? clip.endSec
-      )}`,
+    return [{
+      startSec: finiteSeconds(caption.startSec) ?? finiteSeconds(clip?.startSec) ?? 0,
+      endSec: finiteSeconds(caption.endSec) ?? finiteSeconds(clip?.endSec) ?? 0,
       text,
-      '',
-    ].join('\n');
+    }];
   }
 
-  // Fall back to one cue per transcript line so the file is still useful.
-  const cues = (clip?.transcript ?? [])
-    .filter((segment) => segment.text)
+  return (clip?.transcript ?? [])
+    .filter((segment) =>
+      segment?.text && finiteSeconds(segment.startSec) !== null && finiteSeconds(segment.endSec) !== null
+    )
+    .map((segment) => ({
+      startSec: finiteSeconds(segment.startSec),
+      endSec: finiteSeconds(segment.endSec),
+      text: String(segment.text),
+    }));
+}
+
+/** Build an SRT caption track, honouring manual timed segments. */
+export function buildSrt(clip) {
+  const cues = captionCues(clip)
     .map(
-      (segment, index) =>
+      (cue, index) =>
         [
           String(index + 1),
-          `${srtTimestamp(segment.startSec)} --> ${srtTimestamp(segment.endSec)}`,
-          segment.text,
+          `${srtTimestamp(cue.startSec)} --> ${srtTimestamp(cue.endSec)}`,
+          cue.text,
           '',
         ].join('\n')
-    );
+    )
+    .join('\n');
 
-  return cues.join('\n') || 'No caption data is available for this clip.\n';
+  return cues || 'No caption data is available for this clip.\n';
 }
 
 /** Build a WebVTT track, for players that prefer it over SRT. */
 export function buildVtt(clip) {
-  const caption = clip?.caption ?? {};
-  const text = (caption.text ?? '').trim();
+  const cues = captionCues(clip)
+    .map(
+      (cue) =>
+        [
+          `${vttTimestamp(cue.startSec)} --> ${vttTimestamp(cue.endSec)}`,
+          cue.text,
+          '',
+        ].join('\n')
+    )
+    .join('\n');
 
-  if (!text) return 'WEBVTT\n\n';
-
-  return [
-    'WEBVTT',
-    '',
-    `${vttTimestamp(caption.startSec ?? clip.startSec)} --> ${vttTimestamp(
-      caption.endSec ?? clip.endSec
-    )}`,
-    text,
-    '',
-  ].join('\n');
+  return cues ? `WEBVTT\n\n${cues}` : 'WEBVTT\n\n';
 }
 
 /** Human-readable transcript with timecodes in the margin. */

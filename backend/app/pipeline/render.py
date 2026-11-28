@@ -296,6 +296,16 @@ def _face_position_expr(request: RenderRequest, axis: str, default: float) -> st
     return expr
 
 
+def _escape_expr(expr: str) -> str:
+    """Escape commas inside an ffmpeg expression used as a filter argument.
+
+    ffmpeg's filtergraph parser treats a bare comma as a filter separator.
+    Expressions such as ``clip(1/if(between(t,1,2),1.1,1),0.35,1)`` therefore
+    need their commas escaped, or the whole graph fails with "No such filter".
+    """
+    return expr.replace(",", "\\,")
+
+
 def _face_crop_filter(request: RenderRequest, width: int, height: int) -> str | None:
     """Best-effort face-centered crop with dynamic zoom punch-ins."""
     if request.render_mode not in ("podcast", "gaming") and not request.auto_zoom:
@@ -339,7 +349,8 @@ def _face_crop_filter(request: RenderRequest, width: int, height: int) -> str | 
     x = f"clip(iw*({cx_expr})-({crop_w})/2,0,iw-({crop_w}))"
     y = f"clip(ih*({cy_expr})-({crop_h})/2,0,ih-({crop_h}))"
     return (
-        f"crop={crop_w}:{crop_h}:{x}:{y},"
+        f"crop={_escape_expr(crop_w)}:{_escape_expr(crop_h)}:"
+        f"{_escape_expr(x)}:{_escape_expr(y)},"
         f"scale={width}:{height}:flags=lanczos,setsar=1"
     )
 
@@ -363,7 +374,11 @@ def _center_zoom_filter(request: RenderRequest, width: int, height: int) -> str 
     crop_h = f"ih*({base_h_expr})"
     x = f"(iw-({crop_w}))/2"
     y = f"(ih-({crop_h}))/2"
-    return f"crop={crop_w}:{crop_h}:{x}:{y},scale={width}:{height}:flags=lanczos,setsar=1"
+    return (
+        f"crop={_escape_expr(crop_w)}:{_escape_expr(crop_h)}:"
+        f"{_escape_expr(x)}:{_escape_expr(y)},"
+        f"scale={width}:{height}:flags=lanczos,setsar=1"
+    )
 
 
 def _escape_filter_path(path: Path) -> str:
@@ -412,7 +427,7 @@ def _build_trim_filter(stream: str, keeps: list[tuple[float, float]], out_label:
     if len(keeps) <= 1:
         return ""
     is_audio = stream.endswith(":a") or stream.endswith("a")
-    out_label = out_label or ("[0a]" if is_audio else "[0v]")
+    out_label = out_label or ("[kept_a]" if is_audio else "[kept_v]")
     parts: list[str] = []
     labels: list[str] = []
     for i, (s, e) in enumerate(keeps):
@@ -471,6 +486,9 @@ def _build_sfx_audio_filter(request: RenderRequest, keeps: list[tuple[float, flo
         t = _remap_time_for_keep(t, keeps) if len(keeps) > 1 else t
         if t is None or t < 0:
             continue
+        # Float subtraction (12.2 - 10.0) yields 2.1999999999999993; without
+        # rounding the marker lands one millisecond early.
+        t = round(t, 3)
         kind = str(marker.get("type") or "impact").strip().lower()
         if kind not in {"impact", "whoosh", "pop"}:
             kind = "impact"
@@ -551,16 +569,18 @@ def _build_filter_graph(request: RenderRequest, width: int, height: int) -> tupl
         watermark = f",drawtext=text='{text}':x=w-tw-24:y=h-th-24:fontsize=28:fontcolor=white@0.75:box=1:boxcolor=black@0.35:boxborderw=10"
 
     has_audio = _audio_present(request.source)
-    pre_v = _build_trim_filter("0:v", keeps, out_label="[0v]") if len(keeps) > 1 else ""
-    pre_a = _build_trim_filter("0:a", keeps, out_label="[0a]") if len(keeps) > 1 and has_audio else ""
+    pre_v = _build_trim_filter("0:v", keeps, out_label="[kept_v]") if len(keeps) > 1 else ""
+    pre_a = _build_trim_filter("0:a", keeps, out_label="[kept_a]") if len(keeps) > 1 and has_audio else ""
 
     if request.render_mode == "split_screen" and request.background_source and request.background_source.exists():
         top_h = height // 2
         bottom_h = height - top_h
-        src_v = "[0v]" if pre_v else "[0:v:0]"
+        src_v = "[kept_v]" if pre_v else "[0:v:0]"
         graph = ""
         if pre_v:
-            graph += pre_v
+            # A labelled filter chain ends here; the next chain must re-reference
+            # its output after a semicolon, not append a filter to the label.
+            graph += pre_v + ";"
         graph += (
             f"{src_v}{_scale_pad_filter(width, top_h)}[top];"
             f"[1:v:0]scale={width}:{bottom_h}:force_original_aspect_ratio=increase:flags=lanczos,"
@@ -569,7 +589,7 @@ def _build_filter_graph(request: RenderRequest, width: int, height: int) -> tupl
         )
         if pre_a or has_audio:
             sfx = _build_sfx_audio_filter(request, keeps=keeps)
-            audio_in = "[0a]" if pre_a else "[0:a:0]"
+            audio_in = "[kept_a]" if pre_a else "[0:a:0]"
             if sfx:
                 if pre_a:
                     graph += ";" + pre_a
@@ -578,7 +598,7 @@ def _build_filter_graph(request: RenderRequest, width: int, height: int) -> tupl
                 return graph, ["-map", "[vout]", "-map", "[aout]"]
         if pre_a:
             graph += ";" + pre_a
-            return graph, ["-map", "[vout]", "-map", "[0a]"]
+            return graph, ["-map", "[vout]", "-map", "[kept_a]"]
         if has_audio:
             return graph, ["-map", "[vout]", "-map", "0:a:0?"]
         return graph, ["-map", "[vout]"]
@@ -594,10 +614,12 @@ def _build_filter_graph(request: RenderRequest, width: int, height: int) -> tupl
         overlay_x = int(width * x)
         overlay_y = int(height * y)
         base_filter = _face_crop_filter(request, width, height) or _scale_pad_filter(width, height)
-        src_v = "[0v]" if pre_v else "[0:v:0]"
+        src_v = "[kept_v]" if pre_v else "[0:v:0]"
         graph = ""
         if pre_v:
-            graph += pre_v
+            # A labelled filter chain ends here; the next chain must re-reference
+            # its output after a semicolon, not append a filter to the label.
+            graph += pre_v + ";"
         graph += (
             f"{src_v}{base_filter}[base];"
             f"[1:v:0]scale={overlay_w}:{overlay_h}:force_original_aspect_ratio=increase:flags=lanczos,"
@@ -606,7 +628,7 @@ def _build_filter_graph(request: RenderRequest, width: int, height: int) -> tupl
         )
         if pre_a or has_audio:
             sfx = _build_sfx_audio_filter(request, keeps=keeps)
-            audio_in = "[0a]" if pre_a else "[0:a:0]"
+            audio_in = "[kept_a]" if pre_a else "[0:a:0]"
             if sfx:
                 if pre_a:
                     graph += ";" + pre_a
@@ -615,23 +637,23 @@ def _build_filter_graph(request: RenderRequest, width: int, height: int) -> tupl
                 return graph, ["-map", "[vout]", "-map", "[aout]"]
         if pre_a:
             graph += ";" + pre_a
-            return graph, ["-map", "[vout]", "-map", "[0a]"]
+            return graph, ["-map", "[vout]", "-map", "[kept_a]"]
         if has_audio:
             return graph, ["-map", "[vout]", "-map", "0:a:0?"]
         return graph, ["-map", "[vout]"]
 
     base_filter = _face_crop_filter(request, width, height) or _center_zoom_filter(request, width, height) or _scale_pad_filter(width, height)
-    src_v = "[0v]" if pre_v else "[0:v:0]"
+    src_v = "[kept_v]" if pre_v else "[0:v:0]"
     graph = ""
     if pre_v:
-        graph += pre_v
+        graph += pre_v + ";"
     graph += f"{src_v}{base_filter}{sub_filter}{hook_banner}{watermark}[vout]"
 
     # SFX mix (best-effort): short tones at marker times.
     if pre_a or has_audio:
         sfx = _build_sfx_audio_filter(request, keeps=keeps)
         if sfx:
-            base_audio_label = "[0a]" if pre_a else "[0:a:0]"
+            base_audio_label = "[kept_a]" if pre_a else "[0:a:0]"
             if pre_a:
                 graph += ";" + pre_a
             graph += ";" + sfx
@@ -640,7 +662,7 @@ def _build_filter_graph(request: RenderRequest, width: int, height: int) -> tupl
 
     if pre_a:
         graph += ";" + pre_a
-        return graph, ["-map", "[vout]", "-map", "[0a]"]
+        return graph, ["-map", "[vout]", "-map", "[kept_a]"]
     if has_audio:
         return graph, ["-map", "[vout]", "-map", "0:a:0?"]
     return graph, ["-map", "[vout]"]
@@ -692,7 +714,7 @@ def render_clip(
     command += ["-filter_complex", graph] + map_args
 
     has_audio = _audio_present(request.source)
-    mapped_audio = any(a in {"[0a]", "0:a:0?", "0:a"} or ":a" in a for a in map_args)
+    mapped_audio = any(a in {"[kept_a]", "0:a:0?", "0:a"} or ":a" in a for a in map_args)
     if mapped_audio:
         if "-shortest" not in command and "-shortest" not in map_args:
             command += ["-shortest"]
@@ -769,27 +791,41 @@ def _build_cues(
 
     remapped: list[CaptionCue] = []
     for cue in cues:
-        ns = _remap_time_for_keep(cue.start, keeps)
-        ne = _remap_time_for_keep(cue.end, keeps)
-        if ns is None or ne is None:
-            # Try midpoint for cues spanning a cut boundary.
-            mid = (cue.start + cue.end) / 2
-            nm = _remap_time_for_keep(mid, keeps)
-            if nm is None:
+        # A cue can straddle one or more removed gaps. Split it at the kept
+        # boundaries instead of dropping it when its midpoint lands in a cut;
+        # otherwise a single full-clip caption silently disappears from the
+        # burned file exactly when dead-air removal is enabled.
+        for ks, ke in keeps:
+            src_start = max(cue.start, ks)
+            src_end = min(cue.end, ke)
+            if src_end - src_start < 0.12:
                 continue
-            dur = max(0.2, cue.end - cue.start)
-            ns = max(0.0, nm - dur / 2)
-            ne = ns + dur
-        if ne - ns < 0.12:
-            continue
-        words = []
-        for w in cue.words:
-            ws = _remap_time_for_keep(w.start, keeps)
-            we = _remap_time_for_keep(w.end, keeps)
-            if ws is None or we is None or we <= ws:
+            ns = _remap_time_for_keep(src_start, keeps)
+            ne = _remap_time_for_keep(src_end, keeps)
+            if ns is None or ne is None or ne - ns < 0.12:
                 continue
-            words.append(WordCue(start=round(ws, 3), end=round(we, 3), text=w.text))
-        remapped.append(CaptionCue(start=round(ns, 3), end=round(ne, 3), text=cue.text, words=words or cue.words, karaoke=cue.karaoke))
+
+            words = []
+            for w in cue.words:
+                word_start = max(w.start, src_start)
+                word_end = min(w.end, src_end)
+                if word_end - word_start < 0.02:
+                    continue
+                ws = _remap_time_for_keep(word_start, keeps)
+                we = _remap_time_for_keep(word_end, keeps)
+                if ws is None or we is None or we <= ws:
+                    continue
+                words.append(WordCue(start=round(ws, 3), end=round(we, 3), text=w.text))
+
+            remapped.append(
+                CaptionCue(
+                    start=round(ns, 3),
+                    end=round(ne, 3),
+                    text=cue.text,
+                    words=words,
+                    karaoke=cue.karaoke,
+                )
+            )
     return remapped
 
 

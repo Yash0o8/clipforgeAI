@@ -126,6 +126,10 @@ export function useProcessing(projectId) {
     const { signal } = controller;
 
     setIsRunning(true);
+    // A backend that is thinking without persisting a tick should be polled
+    // less often. This keeps the UI responsive without hammering SQLite.
+    let idlePolls = 0;
+    let lastSignature = '';
 
     try {
       for (;;) {
@@ -139,6 +143,11 @@ export function useProcessing(projectId) {
           continue;
         }
         replaceProject(fresh);
+
+        const signature = `${fresh.progress ?? 0}|${fresh.updatedAt ?? ''}|${fresh.status ?? ''}`;
+        const idle = signature === lastSignature;
+        lastSignature = signature;
+        idlePolls = idle ? Math.min(idlePolls + 1, 2) : 0;
 
         setProgress(Number(fresh.progress ?? 0));
         setLastUpdatedAt(fresh.updatedAt ?? null);
@@ -169,7 +178,7 @@ export function useProcessing(projectId) {
 
         if (TERMINAL.has(fresh.status)) return;
 
-        await sleep(POLL_MS, signal);
+        await sleep(POLL_MS * (1 + idlePolls), signal);
       }
     } catch (err) {
       // A cancelled loop is expected; anything else is worth surfacing.
@@ -247,6 +256,8 @@ export function useProcessing(projectId) {
   const processedSec = Math.max(0, Number(transcription.processedSec ?? 0));
   const sourceDurationSec = Math.max(0, Number(project?.durationSec ?? 0));
   const transcriptActive = status === PROJECT_STATUS.PROCESSING && currentStageKey === STAGE_KEYS.TRANSCRIPT;
+  const analysis = project?.analysis ?? {};
+  const analysisActive = status === PROJECT_STATUS.PROCESSING && currentStageKey === STAGE_KEYS.HIGHLIGHTS;
 
   /**
    * Remaining time, estimated for the stage that is actually running.
@@ -318,6 +329,13 @@ export function useProcessing(projectId) {
       progress: transcriptProgress,
       processedSec,
       active: transcriptActive,
+    },
+    analysis: {
+      step: analysis.step ?? null,
+      noSpeech: Boolean(analysis.noSpeech),
+      reused: Boolean(analysis.reused),
+      detectors: Array.isArray(analysis.detectors) ? analysis.detectors : [],
+      active: analysisActive,
     },
     sourceDurationSec,
     lastUpdateAgeSec,

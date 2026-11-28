@@ -26,21 +26,30 @@ export function ClipTimeline({
   onChange,
   onScrub,
   markers = [],
+  showMarkers = true,
   snapToMarkers = false,
   className = '',
 }) {
   const trackRef = useRef(null);
   const [dragging, setDragging] = useState(null);
+  const [scrubbing, setScrubbing] = useState(false);
   const [zoomIndex, setZoomIndex] = useState(0);
 
   const zoom = ZOOM_LEVELS[zoomIndex];
   const viewSpan = sourceDuration > 0 ? sourceDuration / zoom : 1;
+  // Freeze the viewport while trimming: otherwise the ruler slides under the
+  // pointer on every playback tick and the handle appears to escape the cursor.
+  const followTime = dragging === 'start'
+    ? startSec
+    : dragging === 'end'
+      ? endSec
+      : (playheadSec ?? startSec);
   const viewStart = useMemo(() => {
     if (sourceDuration <= 0) return 0;
     if (zoom === 1) return 0;
     const half = viewSpan / 2;
-    return clamp((playheadSec ?? startSec) - half, 0, Math.max(0, sourceDuration - viewSpan));
-  }, [zoom, viewSpan, sourceDuration, playheadSec, startSec]);
+    return clamp(followTime - half, 0, Math.max(0, sourceDuration - viewSpan));
+  }, [zoom, viewSpan, sourceDuration, followTime]);
   const viewEnd = viewStart + viewSpan;
 
   const toPercent = useCallback(
@@ -62,7 +71,8 @@ export function ClipTimeline({
     (seconds) => {
       if (!snapToMarkers || !markers.length) return seconds;
       let best = seconds;
-      let bestDistance = viewSpan * 0.012; // ~1.2% of the visible window
+      // A fixed time radius keeps snapping predictable at every zoom level.
+      let bestDistance = Math.min(0.25, viewSpan * 0.02);
       for (const marker of markers) {
         const t = Number(marker?.t);
         if (!Number.isFinite(t)) continue;
@@ -110,15 +120,38 @@ export function ClipTimeline({
     };
   }, [dragging, onChange, positionToSeconds, snap]);
 
-  /** Scrub the playhead when the empty part of the track is clicked. */
+  /** Scrub continuously when the empty part of the track is dragged. */
   const onTrackPointerDown = useCallback(
     (event) => {
+      if (event.button != null && event.button !== 0) return;
       const rect = trackRef.current?.getBoundingClientRect();
       if (!rect) return;
+      event.preventDefault();
+      setScrubbing(true);
+      trackRef.current?.setPointerCapture?.(event.pointerId);
       onScrub?.(positionToSeconds(event.clientX, rect));
     },
     [onScrub, positionToSeconds]
   );
+
+  useEffect(() => {
+    if (!scrubbing) return undefined;
+
+    const onPointerMove = (event) => {
+      const rect = trackRef.current?.getBoundingClientRect();
+      if (rect) onScrub?.(positionToSeconds(event.clientX, rect));
+    };
+    const onPointerUp = () => setScrubbing(false);
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+    };
+  }, [scrubbing, onScrub, positionToSeconds]);
 
   /* --- Keyboard --------------------------------------------------------- */
 
@@ -159,6 +192,67 @@ export function ClipTimeline({
     },
     [endSec, onChange, sourceDuration, startSec, snap]
   );
+
+  /** The ruler itself is a slider so keyboard users can move the playhead. */
+  const onTrackKeyDown = useCallback(
+    (event) => {
+      const step = event.shiftKey ? 5 : CLIP_LIMITS.SNAP;
+      const current = clamp(playheadSec ?? startSec, startSec, endSec);
+      let next;
+
+      switch (event.key) {
+        case 'ArrowLeft':
+        case 'ArrowDown':
+          next = current - step;
+          break;
+        case 'ArrowRight':
+        case 'ArrowUp':
+          next = current + step;
+          break;
+        case 'Home':
+          next = startSec;
+          break;
+        case 'End':
+          next = endSec;
+          break;
+        case 'PageDown':
+          next = current - 5;
+          break;
+        case 'PageUp':
+          next = current + 5;
+          break;
+        case '0':
+          event.preventDefault();
+          setZoomIndex(0);
+          return;
+        default:
+          return;
+      }
+
+      event.preventDefault();
+      onScrub?.(clamp(next, startSec, endSec));
+    },
+    [endSec, onScrub, playheadSec, startSec]
+  );
+
+  /** `0` zooms back to the whole source, matching common desktop editors. */
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key !== '0' || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target;
+      if (
+        target?.closest?.(
+          'input, textarea, select, button, a, [contenteditable="true"], [role="slider"], [role="dialog"]'
+        )
+      ) {
+        return;
+      }
+      event.preventDefault();
+      setZoomIndex(0);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const duration = endSec - startSec;
   const left = toPercent(startSec);
@@ -207,35 +301,89 @@ export function ClipTimeline({
         </div>
       </div>
 
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-faint">
+        <label className="flex items-center gap-1.5">
+          <span>In</span>
+          <input
+            key={`start-${startSec}`}
+            type="number"
+            min={0}
+            max={sourceDuration}
+            step={CLIP_LIMITS.SNAP}
+            defaultValue={Number(startSec.toFixed(2))}
+            inputMode="decimal"
+            onBlur={(event) => {
+              const value = Number(event.currentTarget.value);
+              if (Number.isFinite(value)) onChange('start', clamp(value, 0, sourceDuration));
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') event.currentTarget.blur();
+            }}
+            aria-label="Clip start time in seconds"
+            className="tabular w-20 rounded border border-line bg-ink-925 px-1.5 py-0.5 text-[11px] text-secondary focus-visible:outline-2 focus-visible:outline-brand-400"
+          />
+        </label>
+        <label className="flex items-center gap-1.5">
+          <span>Out</span>
+          <input
+            key={`end-${endSec}`}
+            type="number"
+            min={0}
+            max={sourceDuration}
+            step={CLIP_LIMITS.SNAP}
+            defaultValue={Number(endSec.toFixed(2))}
+            inputMode="decimal"
+            onBlur={(event) => {
+              const value = Number(event.currentTarget.value);
+              if (Number.isFinite(value)) onChange('end', clamp(value, 0, sourceDuration));
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') event.currentTarget.blur();
+            }}
+            aria-label="Clip end time in seconds"
+            className="tabular w-20 rounded border border-line bg-ink-925 px-1.5 py-0.5 text-[11px] text-secondary focus-visible:outline-2 focus-visible:outline-brand-400"
+          />
+        </label>
+        <span className="tabular ml-auto">
+          Playhead <span className="font-medium text-secondary">{formatClock(playheadSec ?? 0)}</span>
+        </span>
+      </div>
+
       <div
         ref={trackRef}
+        role="slider"
+        tabIndex={0}
+        aria-label="Playhead position"
+        aria-valuemin={Number(startSec.toFixed(2))}
+        aria-valuemax={Number(endSec.toFixed(2))}
+        aria-valuenow={Number((playheadSec ?? startSec).toFixed(2))}
+        aria-valuetext={`${formatClock(playheadSec ?? startSec)} of clip`}
         onPointerDown={onTrackPointerDown}
-        className="group relative h-12 cursor-pointer touch-none select-none rounded-md bg-ink-925"
+        onKeyDown={onTrackKeyDown}
+        className="group relative h-14 cursor-crosshair touch-none select-none overflow-hidden rounded-md bg-ink-925 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-400 sm:h-12"
       >
-        {/* Ruler ticks, labelled at the visible window's start/end */}
-        <div aria-hidden className="absolute inset-0 flex justify-between px-0">
+        {/* Visible ruler with labelled ticks, so a trim point has a reference. */}
+        <div aria-hidden className="absolute inset-x-0 top-0 flex justify-between px-0">
           {Array.from({ length: 11 }, (_, index) => (
             <span
               key={index}
-              className={`w-px ${index % 5 === 0 ? 'bg-line-strong' : 'bg-line'}`}
+              className={`w-px ${index % 5 === 0 ? 'h-3 bg-line-strong' : 'h-1.5 bg-line'}`}
             />
           ))}
         </div>
-        <span
-          aria-hidden
-          className="tabular pointer-events-none absolute bottom-0 left-1 text-[9px] text-faint"
-        >
-          {formatClock(viewStart)}
-        </span>
-        <span
-          aria-hidden
-          className="tabular pointer-events-none absolute right-1 bottom-0 text-[9px] text-faint"
-        >
-          {formatClock(viewEnd)}
-        </span>
+        {[0, 0.25, 0.5, 0.75, 1].map((fraction) => (
+          <span
+            key={fraction}
+            aria-hidden
+            className="tabular pointer-events-none absolute top-3.5 -translate-x-1/2 text-[8px] text-faint first:translate-x-0 last:-translate-x-full sm:text-[9px]"
+            style={{ left: `${fraction * 100}%` }}
+          >
+            {formatClock(viewStart + viewSpan * fraction)}
+          </span>
+        ))}
 
         {/* Analysis markers: spikes/cuts/dead-air help users see attractive areas */}
-        {markers.map((m, i) => {
+        {showMarkers && markers.map((m, i) => {
           const t = Number(m.t);
           if (!Number.isFinite(t) || t < viewStart - viewSpan || t > viewEnd + viewSpan) return null;
           const color =
@@ -286,22 +434,25 @@ export function ClipTimeline({
               tabIndex={0}
               onPointerDown={startDrag(edge)}
               onKeyDown={onHandleKeyDown(edge)}
-              className={`absolute inset-y-0 z-10 flex w-3.5 -translate-x-1/2 cursor-ew-resize items-center justify-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-400 ${
-                dragging === edge
-                  ? 'border-brand-300 bg-brand-300'
-                  : 'border-brand-400/70 bg-brand-500 hover:border-brand-300'
-              }`}
+              className="absolute inset-y-0 z-10 flex w-10 -translate-x-1/2 cursor-ew-resize items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-400 sm:w-5"
               style={{ left: `${toPercent(value)}%` }}
             >
-              <span aria-hidden className="h-3.5 w-0.5 rounded-full bg-white/80" />
+              <span
+                aria-hidden
+                className={`h-5 w-1.5 rounded-full border transition-colors ${
+                  dragging === edge
+                    ? 'border-brand-200 bg-brand-200'
+                    : 'border-brand-300 bg-brand-500 hover:border-brand-200'
+                }`}
+              />
             </button>
           );
         })}
       </div>
 
       <p className="mt-2 text-[11px] text-faint">
-        Drag the handles or focus them and use arrow keys. Hold Shift for 5-second steps. Zoom
-        keeps the playhead in view.
+        Drag a handle or scrub the ruler. Arrow keys step 0.1s (Shift 5s), Home/End jump to the
+        edges, and 0 fits the whole video.
       </p>
     </div>
   );

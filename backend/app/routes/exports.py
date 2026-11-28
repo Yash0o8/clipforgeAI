@@ -114,12 +114,16 @@ def start_export(
                 status_code=429,
                 detail=f"Demo export limit reached ({settings.demo_max_exports_per_day}/day). Try again tomorrow or upgrade.",
             )
-        # Demo/free tier: keep watermark on non-preview exports unless explicitly allowed later by plan.
-        if not payload.preview:
-            payload.watermark = True
 
-    # A device id opts into per-plan entitlements. Requests without one keep the
-    # previous server-wide behaviour so existing clients are unaffected.
+    # Watermark is a server-side entitlement, never a client preference. Preview
+    # renders are always branded; HD renders are branded unless a paying device
+    # id says otherwise. This closes the `{"preview": true, "watermark": false}`
+    # bypass and keeps the UI's "server enforces this too" promise truthful.
+    if payload.preview:
+        payload.watermark = True
+    elif settings.enable_demo_limits:
+        payload.watermark = True
+
     plan_entitlements = None
     if payload.deviceId:
         from ..billing import entitlements_for, get_or_create_account
@@ -128,6 +132,10 @@ def start_export(
         plan_entitlements = entitlements_for(account.plan, settings)
         if not payload.preview and plan_entitlements["watermarkRequired"]:
             payload.watermark = True
+    elif not payload.preview:
+        # No identity means the free tier. Old clients keep the same API shape;
+        # only the rendered pixels change to match the advertised plan.
+        payload.watermark = True
 
     requested_frame_rate = int(payload.frameRate) if payload.frameRate else 30
     hd_resolutions = {"1080x1920", "1080x1080", "1920x1080"}

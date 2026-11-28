@@ -84,6 +84,13 @@ class Project(Base):
     preset_id = Column(String, default="podcast")
     settings_json = Column(Text, default="{}")
 
+    # Cached analysis artifacts. They are intentionally not part of to_dict():
+    # a transcript can be tens of thousands of words and would bloat every poll.
+    # The pipeline loads them directly when the source file is unchanged.
+    source_signature = Column(Text)
+    transcript_json = Column(Text)
+    analysis_json = Column(Text)
+
     clips = relationship(
         "Clip",
         back_populates="project",
@@ -111,6 +118,15 @@ class Project(Base):
             "model": processing.get("model"),
             "fastMode": bool(processing.get("fastMode")),
             "quality": processing.get("quality") or "auto",
+            "reused": bool(processing.get("reusedTranscript")),
+        }
+        # Analysis is surfaced separately from transcription so the Processing
+        # page can explain a silent source and show live detector progress.
+        analysis = {
+            "step": processing.get("analysisStep"),
+            "noSpeech": bool(processing.get("noSpeech")),
+            "reused": bool(processing.get("reusedAnalysis")),
+            "detectors": processing.get("analysisDetectors") or [],
         }
         return {
             "id": self.id,
@@ -131,6 +147,7 @@ class Project(Base):
             "wordCount": self.word_count or 0,
             "processingStartedAt": processing.get("startedAt"),
             "transcription": transcription,
+            "analysis": analysis,
             "createdAt": iso(self.created_at),
             "updatedAt": iso(self.updated_at),
             # Path the <video> element loads directly. The media route sits
@@ -374,6 +391,9 @@ def _ensure_sqlite_columns(engine) -> None:
             "source_url": "TEXT",
             "preset_id": "VARCHAR DEFAULT 'podcast'",
             "settings_json": "TEXT DEFAULT '{}'",
+            "source_signature": "TEXT",
+            "transcript_json": "TEXT",
+            "analysis_json": "TEXT",
         },
         "clips": {
             "viral_score": "INTEGER DEFAULT 0",

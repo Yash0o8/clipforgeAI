@@ -17,11 +17,24 @@ from sqlalchemy.orm.exc import StaleDataError
 from ..config import Settings, get_settings
 from ..db import Clip, ExportJob, Project, utcnow
 from ..jobs import CancelledError, JobContext
-from ..storage import safe_join, sanitize_name
+from ..storage import ffmpeg_available, safe_join, sanitize_name, vault_asset_path
 from ..utils import ensure_utc, new_id
 from .render import RenderError, RenderRequest, render_clip
 
 logger = logging.getLogger(__name__)
+
+# Preview renders are approval artifacts, not deliverables: keep them small and
+# aspect-correct no matter what resolution a client asks for.
+PREVIEW_RESOLUTIONS = {
+    "9:16": "480x854",
+    "1:1": "480x480",
+    "16:9": "854x480",
+}
+
+
+def preview_resolution(aspect: str | None) -> str:
+    """Return the fast 480-class resolution matching ``aspect``."""
+    return PREVIEW_RESOLUTIONS.get(str(aspect or "9:16"), PREVIEW_RESOLUTIONS["9:16"])
 
 
 class ExportError(RuntimeError):
@@ -78,9 +91,29 @@ def queue_export(
         keyword_highlight = caption.get("keywordHighlight", False)
     highlight_color = settings_from_request.get("highlightColor") or caption.get("highlightColor")
     if preview:
-        # Fast preview defaults (480p for speed/cost).
-        resolution = settings_from_request.get("resolution") or "480x854"
-        watermark = True if settings_from_request.get("watermark") is None else watermark
+        # Fast preview defaults (480p for speed/cost). The aspect match matters:
+        # a landscape clip must not be approved through a portrait 480x854 frame.
+        resolution = preview_resolution(aspect)
+        # Previews are always branded, even for paid plans. The browser preview
+        # and the approval render must agree on this.
+        watermark = True
+
+    # Validate vault-backed overlays before queueing. Silently dropping a
+    # selected facecam or gameplay background produces a render that does not
+    # match the settings the user approved.
+    if (
+        render_mode == "split_screen"
+        and background_asset_id
+        and vault_asset_path(str(background_asset_id)) is None
+    ):
+        raise ExportError(f"background asset {background_asset_id} is not available in the vault")
+    if (
+        render_mode == "gaming"
+        and facecam_enabled
+        and facecam_asset_id
+        and vault_asset_path(str(facecam_asset_id)) is None
+    ):
+        raise ExportError(f"facecam asset {facecam_asset_id} is not available in the vault")
 
     job = ExportJob(
         id=new_id("exp"),
@@ -162,6 +195,16 @@ def run_export(
 
     if job.status == "cancelled" or context.cancelled():
         raise CancelledError("export cancelled")
+
+    # `pending_backend` is a documented terminal state: the job was accepted,
+    # but this server cannot encode MP4 without FFmpeg. Report that precisely
+    # instead of a generic failure that looks like a bug in the render.
+    if not ffmpeg_available():
+        job.status = "pending_backend"
+        job.error = "FFmpeg is not available on this server."
+        job.updated_at = utcnow()
+        session.commit()
+        return {"jobId": job.id, "status": job.status, "error": job.error}
 
     job.status = "rendering"
     job.updated_at = utcnow()
@@ -350,23 +393,70 @@ def run_export(
             caption_only = False
 
     if not caption_only:
+        def fail_asset(message: str) -> None:
+            # Assets can disappear between queue time and render time. Mark the
+            # job failed here so the UI never shows a permanently "rendering"
+            # job for a missing overlay.
+            job.status = "failed"
+            job.error = message
+            job.updated_at = utcnow()
+            session.commit()
+            raise ExportError(message)
+
+        render_mode = options.get("renderMode") or "default"
         bg_source = None
         bg_id = options.get("backgroundAssetId")
-        if bg_id:
-            from ..storage import vault_asset_path
-
+        if render_mode == "split_screen" and bg_id:
             bg_source = vault_asset_path(str(bg_id), settings)
+            if bg_source is None or not bg_source.exists():
+                fail_asset(f"background asset {bg_id} is not available in the vault")
 
         facecam_source = None
         facecam_asset_id = options.get("facecamAssetId")
-        if facecam_asset_id:
-            from ..storage import vault_asset_path
-
+        if render_mode == "gaming" and options.get("facecamEnabled") and facecam_asset_id:
             facecam_source = vault_asset_path(str(facecam_asset_id), settings)
+            if facecam_source is None or not facecam_source.exists():
+                fail_asset(f"facecam asset {facecam_asset_id} is not available in the vault")
 
         clip_meta = json.loads(clip.meta_json or "{}")
         project_settings = json.loads(project.settings_json or "{}")
-        face_tracks = clip_meta.get("faceTracks") or project_settings.get("faceTracks") or []
+
+        def marker_list(key: str) -> list[Any]:
+            """Prefer per-clip markers, then fall back to project analysis.
+
+            Older projects persisted detectors only in ``project.settings_json``.
+            Without this fallback auto-zoom, dead-air removal and SFX silently
+            received empty marker lists even though the analysis had run.
+            """
+            for source in (clip_meta, project_settings):
+                value = source.get(key)
+                if isinstance(value, list):
+                    return value
+            return []
+
+        face_tracks = marker_list("faceTracks")
+        sfx_markers = marker_list("sfxMarkers")
+        if not sfx_markers:
+            # Legacy clips may have spikes/cuts but no persisted SFX cue list.
+            # Derive cues here so enabling the toggle still produces audible hooks.
+            derived: list[dict[str, Any]] = []
+            for spike in marker_list("audioSpikes")[:12]:
+                if isinstance(spike, dict) and spike.get("t") is not None:
+                    derived.append({"t": spike["t"], "type": "impact", "source": "audio_spike"})
+            for cut in marker_list("sceneCuts")[:6]:
+                derived.append({"t": cut, "type": "whoosh", "source": "scene_cut"})
+            seen: set[float] = set()
+            deduped: list[dict[str, Any]] = []
+            for cue in sorted(derived, key=lambda item: float(item["t"] or 0.0)):
+                try:
+                    t = float(cue["t"])
+                except (TypeError, ValueError):
+                    continue
+                if any(abs(t - used) < 0.25 for used in seen):
+                    continue
+                seen.add(t)
+                deduped.append({**cue, "t": round(t, 3)})
+            sfx_markers = deduped[:12]
 
         request = RenderRequest(
             source=source,
@@ -396,11 +486,11 @@ def run_export(
             facecam_enabled=bool(options.get("facecamEnabled")),
             facecam_source=facecam_source,
             facecam_box=options.get("facecamBox") if isinstance(options.get("facecamBox"), dict) else None,
-            face_tracks=face_tracks if isinstance(face_tracks, list) else [],
-            audio_spikes=clip_meta.get("audioSpikes") if isinstance(clip_meta.get("audioSpikes"), list) else [],
-            scene_cuts=clip_meta.get("sceneCuts") if isinstance(clip_meta.get("sceneCuts"), list) else [],
-            dead_air_intervals=clip_meta.get("deadAirIntervals") if isinstance(clip_meta.get("deadAirIntervals"), list) else [],
-            sfx_markers=clip_meta.get("sfxMarkers") if isinstance(clip_meta.get("sfxMarkers"), list) else [],
+            face_tracks=face_tracks,
+            audio_spikes=marker_list("audioSpikes"),
+            scene_cuts=marker_list("sceneCuts"),
+            dead_air_intervals=marker_list("deadAirIntervals"),
+            sfx_markers=sfx_markers,
             frame_rate=int(options["frameRate"]) if options.get("frameRate") else None,
         )
 

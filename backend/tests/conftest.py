@@ -9,7 +9,9 @@ land before the first import that calls it.
 from __future__ import annotations
 
 import os
+import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -18,20 +20,24 @@ import pytest
 BACKEND_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND_ROOT))
 
-# Point the app at a throwaway data dir before anything imports settings.
-_TMP_ROOT = BACKEND_ROOT / ".pytest-data"
+# CRITICAL: this must happen at conftest import time, not inside a fixture.
+# Pytest imports test modules during collection, *before* session fixtures run.
+# Setting DATA_DIR in a fixture is too late: a module-level `from app import ...`
+# can already have cached get_settings() with the real backend/data directory,
+# and the next db_session fixture then DELETEs production rows.
+_TMP_ROOT = Path(tempfile.mkdtemp(prefix="clipforge-tests-"))
+os.environ["DATA_DIR"] = str(_TMP_ROOT)
+os.environ["ANTHROPIC_API_KEY"] = ""
+os.environ["OPENAI_API_KEY"] = ""
+# Keep model loading out of unit tests; transcribe() is exercised separately.
+os.environ["WHISPER_MODEL"] = "tiny"
 
 
 @pytest.fixture(scope="session", autouse=True)
-def isolated_env(tmp_path_factory):
-    """Redirect DATA_DIR to a temp directory for the whole session."""
-    root = tmp_path_factory.mktemp("clipforge")
-    os.environ["DATA_DIR"] = str(root)
-    os.environ["ANTHROPIC_API_KEY"] = ""
-    os.environ["OPENAI_API_KEY"] = ""
-    # Keep model loading out of unit tests; transcribe() is exercised separately.
-    os.environ["WHISPER_MODEL"] = "tiny"
-    yield root
+def isolated_env():
+    """Keep the throwaway DATA_DIR alive for the whole session, then remove it."""
+    yield _TMP_ROOT
+    shutil.rmtree(_TMP_ROOT, ignore_errors=True)
 
 
 @pytest.fixture(scope="session")

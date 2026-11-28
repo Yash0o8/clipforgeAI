@@ -219,7 +219,13 @@ function reducer(state, action) {
     }
 
     case 'exports/add':
-      return { ...state, exports: [action.export, ...state.exports] };
+      return {
+        ...state,
+        exports: [
+          { ...action.export, createdAt: action.export.createdAt ?? new Date().toISOString() },
+          ...state.exports.filter((item) => item.id !== action.export.id),
+        ],
+      };
 
     case 'exports/setAll':
       return { ...state, exports: action.exports };
@@ -482,10 +488,38 @@ export function AppProvider({ children }) {
     ];
   }, []);
 
+  /**
+   * Status is server-owned like every other clip field. Update optimistically,
+   * then persist and roll back only the failures so a reload cannot resurrect a
+   * selection or export badge the API never accepted.
+   */
   const setClipStatus = useCallback(
-    (ids, status) =>
-      dispatch({ type: 'clips/setStatus', ids: Array.isArray(ids) ? ids : [ids], status }),
-    []
+    (ids, status) => {
+      const targetIds = Array.isArray(ids) ? ids : [ids];
+      const previousStatus = new Map(state.clips.map((clip) => [clip.id, clip.status]));
+      dispatch({ type: 'clips/setStatus', ids: targetIds, status });
+
+      return Promise.allSettled(targetIds.map((id) => clipService.updateClip(id, { status })))
+        .then((results) => {
+          const failed = targetIds
+            .map((id, index) =>
+              results[index]?.status === 'rejected' && previousStatus.has(id)
+                ? { id, patch: { status: previousStatus.get(id) } }
+                : null
+            )
+            .filter(Boolean);
+          if (!failed.length) return;
+
+          dispatch({ type: 'clips/patchMany', patches: failed });
+          notifyRef.current?.({
+            title: 'Could not save clip status',
+            body: 'The previous status was restored.',
+            tone: NOTIFICATION_TONE.ERROR,
+          });
+          return results;
+        });
+    },
+    [state.clips]
   );
 
   const discardClip = useCallback(async (id) => {
@@ -507,14 +541,26 @@ export function AppProvider({ children }) {
     return exports;
   }, []);
 
-  const patchExport = useCallback((id, patch) => dispatch({ type: 'exports/patch', id, patch }), []);
+  /** Accept either key name: queue responses use `jobId`, history uses `id`. */
+  const patchExport = useCallback((id, patch) => {
+    const key = id ?? patch?.id ?? patch?.jobId;
+    if (!key) return;
+    dispatch({
+      type: 'exports/patch',
+      id: key,
+      patch: { ...patch, id: key, jobId: patch?.jobId ?? key },
+    });
+  }, []);
   const removeExport = useCallback((id) => dispatch({ type: 'exports/remove', id }), []);
 
   /** Record a job queued this session so the list updates immediately. */
   const trackExport = useCallback((job) => {
-    if (!job?.id) return job;
-    dispatch({ type: 'exports/add', export: { createdAt: new Date().toISOString(), ...job } });
-    return job;
+    // Queue responses only carry `jobId`; the store keys exports by `id`.
+    const key = job?.jobId ?? job?.id;
+    if (!key) return job;
+    const normalized = { ...job, id: key, jobId: key, createdAt: job.createdAt ?? new Date().toISOString() };
+    dispatch({ type: 'exports/add', export: normalized });
+    return normalized;
   }, []);
 
   /* --- Notifications & settings --------------------------------------- */

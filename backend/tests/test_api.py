@@ -14,6 +14,8 @@ Two jobs here:
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from conftest import wait_for
@@ -181,6 +183,7 @@ def test_created_project_has_the_frontend_shape(project):
         "wordCount",
         "processingStartedAt",
         "transcription",
+        "analysis",
         "createdAt",
         "updatedAt",
         "objectUrl",
@@ -524,6 +527,156 @@ def test_export_queues_a_job(client, ready_project, clip_rows):
     assert job["status"] in ("queued", "rendering")
 
 
+def test_preview_is_aspect_clamped_and_always_watermarked(client, ready_project, clip_rows):
+    """A client cannot request an HD or unbranded preview render."""
+    queued = client.post(
+        f"{API}/clips/{clip_rows[0]['id']}/export",
+        json={
+            "preview": True,
+            "watermark": False,
+            "resolution": "1080x1920",
+            "aspectRatio": "16:9",
+        },
+    )
+
+    assert queued.status_code == 202
+    job = queued.json()
+    assert job["resolution"] == "854x480"
+
+    detail = client.get(f"{API}/exports/{job['jobId']}").json()
+    assert detail["preview"] is True
+    assert detail["settings"]["watermark"] is True
+
+
+def test_watermark_is_server_enforced_for_free_and_paid_requests(client, ready_project, clip_rows):
+    """Watermark follows the plan, never the client's boolean."""
+    from app.db import CreditAccount, new_session
+
+    device_id = "paid-device-watermark-test"
+    assert client.post(f"{API}/billing/account", json={"deviceId": device_id}).status_code == 200
+    session = new_session()
+    try:
+        account = session.query(CreditAccount).filter(CreditAccount.id == device_id).first()
+        account.plan = "creator"
+        session.commit()
+    finally:
+        session.close()
+
+    paid = client.post(
+        f"{API}/clips/{clip_rows[0]['id']}/export",
+        json={"deviceId": device_id, "watermark": False, "resolution": "1080x1080"},
+    )
+    assert paid.status_code == 202
+    assert client.get(f"{API}/exports/{paid.json()['jobId']}").json()["settings"]["watermark"] is False
+
+    # Even a paying device gets a branded preview: approval artifacts are not deliverables.
+    paid_preview = client.post(
+        f"{API}/clips/{clip_rows[1]['id']}/export",
+        json={"deviceId": device_id, "preview": True, "watermark": False},
+    )
+    assert paid_preview.status_code == 202
+    detail = client.get(f"{API}/exports/{paid_preview.json()['jobId']}").json()
+    assert detail["settings"]["watermark"] is True
+
+    # With no device id the request is treated as the free tier. Use a fresh clip
+    # because the API deliberately allows only one live render per clip.
+    free_clip_response = client.post(
+        f"{API}/clips",
+        json={
+            "projectId": ready_project["id"],
+            "title": "Free watermark clip",
+            "startSec": 0.5,
+            "endSec": 8.0,
+        },
+    )
+    assert free_clip_response.status_code == 201, free_clip_response.text
+    free_clip = free_clip_response.json()
+    free = client.post(
+        f"{API}/clips/{free_clip['id']}/export",
+        json={"watermark": False, "resolution": "1080x1080"},
+    )
+    assert free.status_code == 202
+    assert client.get(f"{API}/exports/{free.json()['jobId']}").json()["settings"]["watermark"] is True
+
+
+def test_export_uses_project_marker_fallback(client, ready_project, clip_rows, monkeypatch):
+    """Analysis signals saved on the project still reach every render feature."""
+    from app.db import Clip, Project, new_session
+    from app.pipeline import exports as export_pipeline
+
+    captured: dict[str, object] = {}
+
+    def fake_render(request, on_progress=None, cancel=None):
+        captured["request"] = request
+        request.output.parent.mkdir(parents=True, exist_ok=True)
+        request.output.write_bytes(b"fake render")
+        if on_progress:
+            on_progress(int(request.duration * 1_000_000))
+        return request.output
+
+    monkeypatch.setattr(export_pipeline, "render_clip", fake_render)
+
+    markers = {
+        "audioSpikes": [{"t": 2.0, "strength": 0.8}],
+        "sceneCuts": [3.0],
+        "deadAirIntervals": [{"startSec": 4.0, "endSec": 5.0}],
+        "faceTracks": [{"t": 2.0, "cx": 0.5, "cy": 0.4}],
+        "sfxMarkers": [{"t": 2.0, "type": "impact"}],
+    }
+    session = new_session()
+    try:
+        project = session.query(Project).filter(Project.id == ready_project["id"]).first()
+        project.settings_json = json.dumps(markers)
+        clip = session.query(Clip).filter(Clip.id == clip_rows[0]["id"]).first()
+        clip.meta_json = json.dumps({})
+        session.commit()
+    finally:
+        session.close()
+
+    queued = client.post(
+        f"{API}/clips/{clip_rows[0]['id']}/export",
+        json={
+            "autoZoom": True,
+            "deadAirRemoval": True,
+            "sfxEnabled": True,
+            "burnCaptions": False,
+            "renderMode": "gaming",
+        },
+    )
+    assert queued.status_code == 202
+    job_id = queued.json()["jobId"]
+    detail = wait_for(client, f"{API}/exports/{job_id}", lambda p: p["status"] in ("complete", "failed"))
+    assert detail["status"] == "complete", detail.get("error")
+
+    request = captured["request"]
+    assert request.audio_spikes == markers["audioSpikes"]
+    assert request.scene_cuts == markers["sceneCuts"]
+    assert request.dead_air_intervals == markers["deadAirIntervals"]
+    assert request.face_tracks == markers["faceTracks"]
+    assert request.sfx_markers == markers["sfxMarkers"]
+
+
+def test_export_rejects_missing_overlay_assets(client, ready_project, clip_rows):
+    """A selected but unavailable vault asset must fail loudly, not vanish."""
+    background = client.post(
+        f"{API}/clips/{clip_rows[0]['id']}/export",
+        json={"renderMode": "split_screen", "backgroundAssetId": "missing-background"},
+    )
+    assert background.status_code == 422
+    assert "not available" in background.json()["detail"]
+
+    facecam = client.post(
+        f"{API}/clips/{clip_rows[1]['id']}/export",
+        json={
+            "renderMode": "gaming",
+            "facecamEnabled": True,
+            "facecamAssetId": "missing-facecam",
+        },
+    )
+    assert facecam.status_code == 422
+    assert "not available" in facecam.json()["detail"]
+
+
 def test_export_rejects_an_invalid_resolution(client, ready_project, clip_rows):
     response = client.post(
         f"{API}/clips/{clip_rows[0]['id']}/export", json={"resolution": "9999x9999"}
@@ -660,6 +813,28 @@ def test_completed_export_streams_inline_for_the_video_element(
     assert head.status_code == 200
     assert head.headers["content-type"] == "video/mp4"
     assert head.headers["accept-ranges"] == "bytes"
+
+
+def test_export_without_ffmpeg_reports_pending_backend(
+    client, ready_project, clip_rows, monkeypatch
+):
+    """A missing renderer is a distinct terminal state, not a generic failure."""
+    from app.pipeline import exports as export_pipeline
+
+    monkeypatch.setattr(export_pipeline, "ffmpeg_available", lambda: False)
+    queued = client.post(f"{API}/clips/{clip_rows[0]['id']}/export", json={}).json()
+    job_id = queued["jobId"]
+
+    finished = wait_for(
+        client,
+        f"{API}/exports/{job_id}",
+        lambda payload: payload["status"] in ("pending_backend", "failed", "complete"),
+        timeout=30,
+    )
+
+    assert finished["status"] == "pending_backend", finished
+    assert "FFmpeg" in finished["error"]
+    assert finished["canDownload"] is False
 
 
 def test_stream_rejects_an_unfinished_export(client, ready_project, clip_rows):

@@ -114,11 +114,14 @@ def _sample_face_tracks(
     step: int,
     fps: float,
     max_samples: int,
+    cancel: Any | None = None,
 ) -> list[dict[str, Any]]:
     """Read sampled frames and keep the most prominent face in each one."""
     tracks: list[dict[str, Any]] = []
     frame_idx = start_frame
     while frame_idx < end_frame and len(tracks) < max_samples:
+        if cancel is not None and cancel():
+            break
         cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
         ok, frame = cap.read()
         if not ok:
@@ -192,6 +195,7 @@ def detect_face_tracks(
     end_sec: float | None = None,
     sample_fps: float = 2.0,
     max_samples: int = 180,
+    cancel: Any | None = None,
 ) -> list[dict[str, Any]]:
     """Detect a primary speaker face track.
 
@@ -199,6 +203,8 @@ def detect_face_tracks(
     MediaPipe is absent or exposes only its newer Tasks API. Returns dicts
     suitable for JSON storage; an empty list means no face was found.
     """
+    if cancel is not None and cancel():
+        return []
     try:
         import cv2  # type: ignore
     except Exception:
@@ -228,6 +234,7 @@ def detect_face_tracks(
         "step": step,
         "fps": fps,
         "max_samples": max_samples,
+        "cancel": cancel,
     }
 
     try:
@@ -300,7 +307,13 @@ def detect_face_tracks(
     return tracks
 
 
-def _decode_mono_wav(source: Path, scratch: Path, offset: float, duration: float | None) -> Path:
+def _decode_mono_wav(
+    source: Path,
+    scratch: Path,
+    offset: float,
+    duration: float | None,
+    cancel: Any | None = None,
+) -> Path:
     """Decode an audio window to a WAV librosa can always read.
 
     soundfile (librosa's default backend) cannot open most MP4 containers, so
@@ -314,7 +327,12 @@ def _decode_mono_wav(source: Path, scratch: Path, offset: float, duration: float
     if duration is not None:
         cmd += ["-t", str(duration)]
     cmd += ["-c:a", "pcm_s16le", "-f", "wav", str(wav_path)]
-    run_ffmpeg(cmd)
+    # Keep the plain call for cancel=None so simple ffmpeg stubs in tests and
+    # downstream callers with the old one-argument signature keep working.
+    if cancel is None:
+        run_ffmpeg(cmd)
+    else:
+        run_ffmpeg(cmd, cancel=cancel)
     return wav_path
 
 
@@ -324,8 +342,11 @@ def detect_audio_spikes(
     start_sec: float = 0.0,
     end_sec: float | None = None,
     top_n: int = 12,
+    cancel: Any | None = None,
 ) -> list[dict[str, float]]:
     """Detect loud/action moments using librosa when available."""
+    if cancel is not None and cancel():
+        return []
     try:
         import librosa  # type: ignore
         import numpy as np  # type: ignore
@@ -341,7 +362,7 @@ def detect_audio_spikes(
     # rest of the pipeline already requires, then hand that to librosa.
     try:
         with tempfile.TemporaryDirectory(prefix="clipforge_spikes_") as scratch:
-            wav_path = _decode_mono_wav(source, Path(scratch), offset, duration)
+            wav_path = _decode_mono_wav(source, Path(scratch), offset, duration, cancel)
             y, sr = librosa.load(str(wav_path), sr=22050, mono=True)
     except Exception:
         logger.warning("audio spike decode failed for %s", source.name)
@@ -358,6 +379,8 @@ def detect_audio_spikes(
         thresh = float(np.percentile(rms, 92))
         peaks: list[dict[str, float]] = []
         for i, val in enumerate(rms):
+            if cancel is not None and cancel():
+                return []
             if float(val) >= thresh:
                 peaks.append({"t": round(float(times[i]), 3), "strength": round(float(val), 5)})
         # Deduplicate close peaks.
@@ -381,8 +404,11 @@ def detect_scene_cuts(
     start_sec: float = 0.0,
     end_sec: float | None = None,
     max_cuts: int = 40,
+    cancel: Any | None = None,
 ) -> list[float]:
     """Detect scene cuts using PySceneDetect when available."""
+    if cancel is not None and cancel():
+        return []
     try:
         from scenedetect import SceneManager, open_video  # type: ignore
         from scenedetect.detectors import ContentDetector  # type: ignore
@@ -394,11 +420,20 @@ def detect_scene_cuts(
         video = open_video(str(source))
         scene_manager = SceneManager()
         scene_manager.add_detector(ContentDetector())
-        # PySceneDetect API differs across versions; detect_scenes handles whole video.
-        scene_manager.detect_scenes(video)
+        # Sampling every other frame is enough for cut detection and halves the
+        # decode cost on long gameplay recordings. Older PySceneDetect releases
+        # do not accept frame_skip, so keep the plain call as a fallback.
+        try:
+            scene_manager.detect_scenes(video, frame_skip=1)
+        except TypeError:
+            scene_manager.detect_scenes(video)
+        if cancel is not None and cancel():
+            return []
         scene_list = scene_manager.get_scene_list()
         cuts: list[float] = []
         for _, end in scene_list:
+            if cancel is not None and cancel():
+                break
             t = float(end.get_seconds())
             if t < start_sec:
                 continue
@@ -420,6 +455,7 @@ def detect_dead_air_intervals(
     end_sec: float | None = None,
     silence_threshold_db: float = -32.0,
     min_silence_sec: float = 0.6,
+    cancel: Any | None = None,
 ) -> list[dict[str, float]]:
     """Detect silence/dead-air intervals.
 
@@ -448,6 +484,8 @@ def detect_dead_air_intervals(
         intervals: list[dict[str, float]] = []
         cur_start = None
         for i, is_silent in enumerate(silent):
+            if cancel is not None and cancel():
+                return []
             t = start_sec + i / fps_guess
             if end_sec is not None and t > end_sec:
                 break
@@ -477,7 +515,7 @@ def detect_dead_air_intervals(
         # librosa cannot read MP4 audio directly; use the same ffmpeg WAV decode
         # as spike detection so silence removal works on uploaded videos.
         with tempfile.TemporaryDirectory(prefix="clipforge_deadair_") as scratch:
-            wav_path = _decode_mono_wav(source, Path(scratch), offset, duration)
+            wav_path = _decode_mono_wav(source, Path(scratch), offset, duration, cancel)
             y, sr = librosa.load(str(wav_path), sr=22050, mono=True)
         if y is None or len(y) == 0:
             return []
@@ -488,6 +526,8 @@ def detect_dead_air_intervals(
         intervals = []
         cur_start = None
         for i, val in enumerate(db):
+            if cancel is not None and cancel():
+                return []
             t = float(times[i])
             is_silent = float(val) < silence_threshold_db
             if is_silent and cur_start is None:
@@ -504,3 +544,94 @@ def detect_dead_air_intervals(
     except Exception:
         logger.info("dead-air detection unavailable; continuing without silence removal")
         return []
+
+
+def detect_frame_motion(
+    source: Path,
+    *,
+    start_sec: float = 0.0,
+    end_sec: float | None = None,
+    sample_fps: float = 2.0,
+    max_samples: int = 240,
+    top_n: int = 40,
+    cancel: Any | None = None,
+) -> list[dict[str, float]]:
+    """Cheap visual-activity peaks from sampled frame differences.
+
+    Gameplay often has no speech and no audible spikes (muted recordings), but
+    fast camera movement, kills and menu transitions still show up as large
+    frame-to-frame changes. Sampling a downscaled grayscale frame avoids a full
+    PySceneDetect pass and gives the silent scorer a real signal instead of
+    evenly spaced fallback windows.
+    """
+    if cancel is not None and cancel():
+        return []
+    try:
+        import cv2  # type: ignore
+        import numpy as np  # type: ignore
+    except Exception:
+        logger.info("frame motion detection unavailable: opencv-python/numpy not installed")
+        return []
+
+    cap = cv2.VideoCapture(str(source))
+    if not cap.isOpened():
+        return []
+
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    duration = (total_frames / fps) if fps > 0 else 0.0
+    clip_end = min(duration, end_sec) if end_sec is not None else duration
+    clip_start = max(0.0, start_sec)
+    if clip_end <= clip_start:
+        cap.release()
+        return []
+
+    step = max(1, int(round(fps / max(0.2, sample_fps))))
+    start_frame = int(clip_start * fps)
+    end_frame = int(clip_end * fps) if clip_end > 0 else total_frames
+    readings: list[dict[str, float]] = []
+    previous = None
+    frame_idx = start_frame
+
+    try:
+        while frame_idx < end_frame and len(readings) < max_samples:
+            if cancel is not None and cancel():
+                break
+            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
+            ok, frame = cap.read()
+            if not ok:
+                break
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            small = cv2.resize(gray, (160, 90), interpolation=cv2.INTER_AREA)
+            if previous is not None:
+                diff = cv2.absdiff(small, previous)
+                readings.append(
+                    {
+                        "t": round(frame_idx / fps, 3),
+                        "strength": round(float(diff.mean()), 3),
+                    }
+                )
+            previous = small
+            frame_idx += step
+    except Exception:
+        logger.exception("frame motion detection failed; continuing without motion peaks")
+        return []
+    finally:
+        cap.release()
+
+    if len(readings) < 2:
+        return []
+    strengths = np.asarray([r["strength"] for r in readings], dtype=float)
+    threshold = float(np.percentile(strengths, 88))
+    ranked = sorted(
+        (r for r in readings if r["strength"] >= max(0.5, threshold)),
+        key=lambda r: r["strength"],
+        reverse=True,
+    )
+    selected: list[dict[str, float]] = []
+    for peak in ranked:
+        if all(abs(peak["t"] - kept["t"]) > 1.2 for kept in selected):
+            selected.append(peak)
+        if len(selected) >= top_n:
+            break
+    return sorted(selected, key=lambda r: r["t"])

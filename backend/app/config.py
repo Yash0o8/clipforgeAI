@@ -128,11 +128,27 @@ class Settings(BaseSettings):
     enable_face_tracking: bool = True
     enable_audio_spike_detection: bool = True
     enable_scene_cut_detection: bool = True
+    enable_frame_motion_detection: bool = True
     enable_dead_air_removal: bool = True
     enable_sfx_hooks: bool = True  # subtle synthesized pops/whooshes; users can opt out
     face_tracking_sample_fps: float = 2.0
+    face_tracking_max_samples: int = 180
     auto_zoom_min: float = 1.0
     auto_zoom_max: float = 1.12
+
+    # Analysis is best-effort. Each detector gets its own cooperative budget so
+    # a slow optional package (or gameplay footage with no facecam) cannot stall
+    # the whole highlights stage. Detectors receive a cancel callback and exit
+    # at their next sample when the budget is exhausted.
+    analysis_timeout_sec: float = 25.0
+    # Frame decoders are dramatically slower on high-resolution AV1/VP9/HEVC
+    # captures. Skipping them keeps a 10-minute 4K AV1 gameplay upload in the
+    # fast audio-signal path instead of spending minutes decoding keyframes.
+    analysis_skip_visual_above_pixels: int = 1920 * 1080
+    analysis_slow_video_codecs: str = "av1,vp9,hevc,h265"
+    analysis_frame_motion_fps: float = 2.0
+    analysis_frame_motion_samples: int = 240
+    analysis_cache_enabled: bool = True
 
     # --- Queue / productization ------------------------------------------
 

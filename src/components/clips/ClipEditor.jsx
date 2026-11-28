@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
+  Captions,
   Check,
   CircleAlert,
   Copy,
@@ -27,22 +28,96 @@ import { ClipPreview } from './ClipPreview.jsx';
 import { ClipTimeline } from './ClipTimeline.jsx';
 import { CaptionEditor } from './CaptionEditor.jsx';
 import { ExportSettings } from './ExportSettings.jsx';
-import { useClipEditor } from '../../hooks/useClips.js';
+import { useClipEditor, DEFAULT_EXPORT_SETTINGS } from '../../hooks/useClips.js';
 import { useApp } from '../../hooks/useApp.js';
 import { useBilling } from '../../hooks/useBilling.js';
 import { useToast } from '../../hooks/useToast.js';
 import { formatClock } from '../../utils/formatDuration.js';
 import { downloadCaptions, downloadClipManifest, downloadTranscript } from '../../utils/download.js';
-import { ASPECT_RATIOS } from '../../utils/constants.js';
+import { ASPECT_RATIOS, ASPECT_RATIO_MAP } from '../../utils/constants.js';
 import * as clipService from '../../services/clipService.js';
 import { getDeviceId } from '../../services/billingService.js';
 import { resolveUrl, downloadFile, sleep } from '../../services/api.js';
 
 /** How often to ask the worker how the render is doing. */
 const EXPORT_POLL_MS = 900;
+/** Give up after repeated transient poll failures instead of spinning forever. */
+const MAX_EXPORT_POLL_FAILURES = 8;
+
+const PREVIEW_RESOLUTIONS = {
+  '9:16': '480x854',
+  '1:1': '480x480',
+  '16:9': '854x480',
+};
+const HD_RESOLUTIONS = {
+  '9:16': '1080x1920',
+  '1:1': '1080x1080',
+  '16:9': '1920x1080',
+};
+
+/** Keeps a manual resolution choice only when it still matches the frame shape. */
+function matchingResolution(aspectRatio, requested, preview) {
+  const fallback = (preview ? PREVIEW_RESOLUTIONS : HD_RESOLUTIONS)[aspectRatio]
+    ?? (preview ? PREVIEW_RESOLUTIONS : HD_RESOLUTIONS)['9:16'];
+  const match = /^(\d+)x(\d+)$/.exec(String(requested ?? ''));
+  if (!match) return fallback;
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  const expected = ASPECT_RATIO_MAP[aspectRatio] ?? ASPECT_RATIO_MAP['9:16'];
+  const wantedRatio = width / height;
+  const actualRatio = expected.width / expected.height;
+  return Math.abs(wantedRatio - actualRatio) < 0.02 ? `${width}x${height}` : fallback;
+}
+
+/**
+ * Render-output fields that deliberately do not change the content shown in the
+ * preview frame. Preview renders are lower resolution and watermarked; a HD
+ * render of the same draft is visually the same frame.
+ */
+const OUTPUT_ONLY_EXPORT_KEYS = [
+  'format',
+  'resolution',
+  'frameRate',
+  'preview',
+  'captionOnly',
+  'lastExportedAt',
+];
+
+/**
+ * Apply the watermark/preview rules the export route enforces. Both the job and
+ * the preview gate must fingerprint the same effective settings.
+ */
+function renderSignatureSource(source, { preview = false, forceWatermark = false } = {}) {
+  if (!source) return source;
+  const exported = { ...DEFAULT_EXPORT_SETTINGS, ...(source.export ?? {}) };
+  return {
+    ...source,
+    export: {
+      ...exported,
+      watermark: Boolean(preview || forceWatermark || exported.watermark),
+    },
+  };
+}
+
+/** Fingerprint of the fields that actually change the rendered frame. */
+function renderSignature(source) {
+  if (!source) return '';
+  // The persisted clip may hold a partial export object while the draft merges
+  // defaults in; normalise both sides so a restored render still matches.
+  const exported = { ...DEFAULT_EXPORT_SETTINGS, ...(source.export ?? {}) };
+  for (const key of OUTPUT_ONLY_EXPORT_KEYS) delete exported[key];
+  return JSON.stringify([
+    source.startSec,
+    source.endSec,
+    source.aspectRatio,
+    source.caption,
+    exported,
+    source.hookBanner ?? source.hook ?? '',
+  ]);
+}
 
 /** Transcript rows, clickable to jump the playhead to that line. */
-function TranscriptPanel({ transcript, currentTime, onSeek }) {
+function TranscriptPanel({ transcript, currentTime, onSeek, clipStartSec, clipEndSec }) {
   if (!transcript?.length) {
     return (
       <p className="px-4 pb-4 text-[12.5px] text-faint sm:px-5 sm:pb-5">
@@ -55,14 +130,19 @@ function TranscriptPanel({ transcript, currentTime, onSeek }) {
     <ol className="max-h-64 space-y-0.5 overflow-y-auto px-2 pb-3 scrollbar-thin">
       {transcript.map((segment, index) => {
         const active = currentTime >= segment.startSec && currentTime < segment.endSec;
+        const outside =
+          Number.isFinite(clipStartSec) && Number.isFinite(clipEndSec)
+            ? segment.startSec < clipStartSec || segment.startSec >= clipEndSec
+            : false;
         return (
           <li key={`${segment.startSec}-${index}`}>
             <button
               type="button"
               onClick={() => onSeek(segment.startSec)}
               aria-current={active ? 'true' : undefined}
+              title={outside ? 'Outside this clip — jumps to the nearest clip edge' : undefined}
               className={`flex w-full gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-ink-850 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-400 ${
-                active ? 'bg-brand-500/10' : ''
+                active ? 'bg-brand-500/10' : outside ? 'opacity-55' : ''
               }`}
             >
               <span
@@ -125,10 +205,15 @@ export function ClipEditor({ clipId }) {
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [playhead, setPlayhead] = useState(draft?.startSec ?? 0);
+  // Object token so seeking to the same timestamp twice still reaches <video>.
   const [scrubTarget, setScrubTarget] = useState(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [isDiscarding, setIsDiscarding] = useState(false);
   const [showMarkers, setShowMarkers] = useState(true);
   const [snapToMarkers, setSnapToMarkers] = useState(false);
+  const [showCaptions, setShowCaptions] = useState(
+    Boolean(settings.preferences?.showCaptionsDefault ?? true)
+  );
 
   /**
    * Render job state.
@@ -137,12 +222,24 @@ export function ClipEditor({ clipId }) {
    * the download link can never disagree about what happened.
    */
   const [job, setJob] = useState(null);
+  const [previewJob, setPreviewJob] = useState(null);
+  const [previewSignature, setPreviewSignature] = useState('');
   const [isExporting, setIsExporting] = useState(false);
   const [activeJobKind, setActiveJobKind] = useState(null);
   const [isDownloading, setIsDownloading] = useState(false);
+  const [exportHistoryError, setExportHistoryError] = useState(null);
+  const [vaultError, setVaultError] = useState(null);
   const [vaultItems, setVaultItems] = useState([]);
   const [vaultCategory, setVaultCategory] = useState('all');
   const abortExportRef = useRef(null);
+  // Completion callbacks outlive the render that started them; read the newest
+  // clip/draft state so a late job cannot overwrite edits made in the meantime.
+  const latestClipRef = useRef(clip);
+  const latestDirtyRef = useRef(isDirty);
+  useEffect(() => {
+    latestClipRef.current = clip;
+    latestDirtyRef.current = isDirty;
+  }, [clip, isDirty]);
 
   // Never leave a render poll running after the editor unmounts.
   useEffect(() => () => abortExportRef.current?.abort(), []);
@@ -150,8 +247,13 @@ export function ClipEditor({ clipId }) {
   useEffect(() => {
     let cancelled = false;
     clipService.listVault().then((items) => {
-      if (!cancelled) setVaultItems(Array.isArray(items) ? items : []);
-    }).catch(() => {});
+      if (!cancelled) {
+        setVaultItems(Array.isArray(items) ? items : []);
+        setVaultError(null);
+      }
+    }).catch((error) => {
+      if (!cancelled) setVaultError(error?.message ?? 'Vault assets could not be loaded.');
+    });
     return () => { cancelled = true; };
   }, []);
 
@@ -193,16 +295,48 @@ export function ClipEditor({ clipId }) {
       .listExports({ projectId: ownerProjectId, signal })
       .then((jobs) => {
         if (signal.aborted) return;
-        // Newest first, so the first match is this clip's latest render.
+        setExportHistoryError(null);
+        // Newest first: the first match drives status, while the first ready
+        // match is the only one safe to use as a preview source.
         const latest = jobs.find((item) => item.clipId === clipId);
-        if (!latest) return;
-        setJob(latest);
-        patchExport(latest.jobId ?? latest.id, latest);
+        const ready = jobs.find(
+          (item) =>
+            item.clipId === clipId &&
+            item.status === 'complete' &&
+            Boolean(item.streamUrl ?? item.url)
+        );
+        // Prefer a live job, then the newest downloadable render. A stale failed
+        // attempt must not hide an older render that still matches the clip.
+        const active =
+          jobs.find((item) => item.clipId === clipId && ['queued', 'rendering'].includes(item.status))
+          ?? ready
+          ?? latest;
+        if (active) {
+          const key = active.jobId ?? active.id;
+          setJob({ ...active, jobId: key });
+          patchExport(key, { ...active, id: key });
+        }
+        if (ready) {
+          const key = ready.jobId ?? ready.id;
+          setPreviewJob({ ...ready, jobId: key });
+          setPreviewSignature(
+            renderSignature(
+              renderSignatureSource(clip, {
+                preview: Boolean(ready.preview),
+                forceWatermark: watermarkRequired,
+              })
+            )
+          );
+        }
       })
-      .catch(() => {});
+      .catch((error) => {
+        if (!signal.aborted) {
+          setExportHistoryError(error?.message ?? 'Render history could not be loaded.');
+        }
+      });
 
     return () => controller.abort();
-  }, [clipId, project?.id, job, patchExport]);
+  }, [clipId, project?.id, job, patchExport, clip, watermarkRequired]);
 
   /**
    * Which file the preview should play.
@@ -213,11 +347,18 @@ export function ClipEditor({ clipId }) {
    * Authorization header or fetch a token first, so the tokenised download link
    * is unusable here and would 403.
    */
-  const renderJob = job;
+  // Only show a render when it was produced from the exact settings currently
+  // in the draft. Any edit falls back to the live source automatically.
+  const expectedRender = renderSignatureSource(draft, {
+    preview: Boolean(previewJob?.preview),
+    forceWatermark: watermarkRequired,
+  });
   const isRenderReady =
-    renderJob?.status === 'complete' && Boolean(renderJob?.streamUrl ?? renderJob?.url);
+    previewJob?.status === 'complete' &&
+    Boolean(previewJob?.streamUrl ?? previewJob?.url) &&
+    previewSignature === renderSignature(expectedRender);
   const sourceUrl = isRenderReady
-    ? resolveUrl(renderJob.streamUrl ?? renderJob.url)
+    ? resolveUrl(previewJob.streamUrl ?? previewJob.url)
     : (project?.objectUrl ? resolveUrl(project.objectUrl) : null);
 
   const durationSec = (draft?.endSec ?? 0) - (draft?.startSec ?? 0);
@@ -231,7 +372,7 @@ export function ClipEditor({ clipId }) {
     (seconds) => {
       const clamped = Math.min(Math.max(seconds, draftStart), draftEnd);
       setPlayhead(clamped);
-      setScrubTarget(clamped);
+      setScrubTarget((current) => ({ time: clamped, seq: (current?.seq ?? 0) + 1 }));
     },
     [draftStart, draftEnd]
   );
@@ -241,7 +382,7 @@ export function ClipEditor({ clipId }) {
     (delta) => {
       setPlayhead((current) => {
         const next = Math.min(Math.max(current + delta, draftStart), draftEnd);
-        setScrubTarget(next);
+        setScrubTarget((token) => ({ time: next, seq: (token?.seq ?? 0) + 1 }));
         return next;
       });
     },
@@ -271,7 +412,15 @@ export function ClipEditor({ clipId }) {
       const t = Number(s?.t);
       if (Number.isFinite(t)) markers.push({ type: 'sfx', t, label: s?.kind ? `SFX: ${s.kind}` : 'SFX marker' });
     }
-    return markers;
+    // Several analysers can report the same instant; avoid inflating the count
+    // and jumping to the identical point twice.
+    const seen = new Set();
+    return markers.filter((marker) => {
+      const key = `${marker.type}:${Number(marker.t).toFixed(2)}:${marker.end ? Number(marker.end).toFixed(2) : ''}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   }, [showMarkers, draft, clip]);
 
   const jumpToNextMarker = useCallback(() => {
@@ -293,30 +442,68 @@ export function ClipEditor({ clipId }) {
     if (wrap.length) seek(wrap[0]);
   }, [draft, timelineMarkers, playhead, seek]);
 
-  // Editing shortcuts. Ignored while a form control, button, dialog or timeline
-  // handle has focus: Space must activate the focused control, not toggle play.
+  const onSave = useCallback(async () => {
+    try {
+      const saved = await save();
+      if (!saved) return;
+      // Preserve the creator's position when only text/style changed.
+      setPlayhead((current) => Math.min(Math.max(current, saved.startSec), saved.endSec));
+      setIsPlaying(false);
+      toast.success('Clip saved', { body: saved.title });
+    } catch (error) {
+      toast.error('Could not save the clip', { body: error?.message ?? 'Please try again.' });
+    }
+  }, [save, toast]);
+
+  const onDiscard = () => {
+    revert();
+    // `draft` here is pre-revert; the persisted clip is the restored truth.
+    setPlayhead(clip?.startSec ?? 0);
+    setIsPlaying(false);
+    toast.info('Changes discarded');
+  };
+
+  const onTogglePlay = useCallback(() => {
+    if (!sourceUrl) return;
+    setIsPlaying((value) => !value);
+  }, [sourceUrl]);
+
+  /**
+   * Editing shortcuts stay live after a toolbar click, but never steal keys
+   * from text entry or from a control that owns that key (Space on buttons,
+   * arrows on sliders). Ctrl/Cmd+S saves the draft.
+   */
   useEffect(() => {
     const onKeyDown = (event) => {
+      const key = event.key.toLowerCase();
+      if ((event.metaKey || event.ctrlKey) && key === 's') {
+        event.preventDefault();
+        if (isDirty) onSave();
+        return;
+      }
       if (event.metaKey || event.ctrlKey || event.altKey || confirmDiscard) return;
+
       const target = event.target;
       if (
-        target?.closest?.(
-          'input, textarea, select, button, a, label, [contenteditable="true"], [role="radio"], [role="slider"], [role="switch"], [role="dialog"]'
-        )
+        target?.closest?.('input, textarea, select, [contenteditable="true"], [role="dialog"]')
       ) {
         return;
       }
+      const ownsActivation = target?.closest?.('button, a, label, [role="radio"], [role="switch"]');
+      const ownsArrows = target?.closest?.('[role="slider"]');
 
-      const step = event.shiftKey ? 5 : 1;
       switch (event.key) {
         case ' ':
+          if (ownsActivation || !sourceUrl) return;
           setIsPlaying((value) => !value);
           break;
         case 'ArrowLeft':
-          nudge(-step);
+          if (ownsArrows) return;
+          nudge(event.shiftKey ? -5 : -1);
           break;
         case 'ArrowRight':
-          nudge(step);
+          if (ownsArrows) return;
+          nudge(event.shiftKey ? 5 : 1);
           break;
         case 'i':
         case 'I':
@@ -338,32 +525,27 @@ export function ClipEditor({ clipId }) {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [nudge, playhead, setTrim, jumpToNextMarker, confirmDiscard]);
+  }, [confirmDiscard, isDirty, jumpToNextMarker, nudge, onSave, playhead, setTrim, sourceUrl]);
 
-  const onSave = () => {
-    const saved = save();
-    if (!saved) return;
-    setPlayhead(saved.startSec);
-    setIsPlaying(false);
-    toast.success('Clip saved', { body: saved.title });
-  };
-
-  const onDiscard = () => {
-    revert();
-    setPlayhead(draft?.startSec ?? 0);
-    setIsPlaying(false);
-    toast.info('Changes discarded');
-  };
-
-  const onTogglePlay = () => setIsPlaying((value) => !value);
+  // Browser-level guard for reload/close while edits are unsaved.
+  useEffect(() => {
+    if (!isDirty) return undefined;
+    const warn = (event) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [isDirty]);
 
   /** Poll the render job until it finishes, fails or is cancelled. */
   const watchExport = useCallback(
-    async (jobId) => {
+    async (jobId, savedClip) => {
       const controller = new AbortController();
       abortExportRef.current = controller;
       const { signal } = controller;
       setIsExporting(true);
+      let failures = 0;
 
       try {
         for (;;) {
@@ -372,27 +554,60 @@ export function ClipEditor({ clipId }) {
           let fresh;
           try {
             fresh = await clipService.getExportJob(jobId, { signal });
-          } catch {
-            // Transient poll failure: keep waiting rather than stranding a
-            // render the worker is still doing.
+            failures = 0;
+          } catch (error) {
+            if (signal.aborted) throw error;
+            failures += 1;
+            if (failures >= MAX_EXPORT_POLL_FAILURES) {
+              // Keep the job actionable instead of stranding it at `rendering`
+              // with no cancel or retry control.
+              setJob((current) => ({ ...current, status: 'status-unknown' }));
+              toast.error('Render status is unavailable', {
+                body: 'Use Retry status, or check the Exports page in a moment.',
+              });
+              return;
+            }
             continue;
           }
 
-          setJob(fresh);
-          patchExport(fresh.jobId ?? jobId, fresh);
+          const key = fresh.jobId ?? fresh.id ?? jobId;
+          const normalized = { ...fresh, id: key, jobId: key };
+          setJob((current) => ({ ...current, ...normalized }));
+          patchExport(key, normalized);
 
           if (fresh.status === 'complete') {
-            setClipStatus([clipId], 'exported');
+            const currentClip = latestClipRef.current ?? savedClip;
+            setPreviewJob(normalized);
+            setPreviewSignature(
+              renderSignature(
+                renderSignatureSource(currentClip, {
+                  preview: Boolean(normalized.preview),
+                  forceWatermark: watermarkRequired,
+                })
+              )
+            );
+            // Do not force a status or settings over edits the creator made
+            // while the worker was busy.
+            if (!latestDirtyRef.current && currentClip.status !== 'exported') {
+              setClipStatus([clipId], 'exported');
+            }
+            // Local-only reconciliation; the server already owns the timestamp.
             patchClip(clipId, {
-              export: { ...draft.export, lastExportedAt: fresh.completedAt ?? null },
+              export: { ...(currentClip.export ?? {}), lastExportedAt: fresh.completedAt ?? null },
+            }, { persist: false });
+            toast.success('Render complete', {
+              body: `${currentClip.title ?? savedClip.title ?? 'Clip'} is ready to download.`,
             });
-            toast.success('Render complete', { body: `${draft.title} is ready to download.` });
             return;
           }
 
-          if (fresh.status === 'failed' || fresh.status === 'cancelled') {
+          if (['failed', 'cancelled', 'pending_backend'].includes(fresh.status)) {
             if (fresh.status === 'failed') {
               toast.error('Render failed', { body: fresh.error ?? 'The worker could not finish.' });
+            } else if (fresh.status === 'pending_backend') {
+              toast.warning('Backend renderer unavailable', {
+                body: 'FFmpeg is not configured on this server. The job was not encoded.',
+              });
             }
             return;
           }
@@ -404,76 +619,110 @@ export function ClipEditor({ clipId }) {
         setIsExporting(false);
       }
     },
-    [clipId, draft.export, draft.title, patchClip, patchExport, setClipStatus, toast]
+    [clipId, patchClip, patchExport, setClipStatus, toast, watermarkRequired]
   );
 
   /** Queue the render and follow it to completion. */
   const queueRender = async (overrides = {}) => {
-    const saved = save();
-    if (!saved || isExporting) return;
-    const exportSettings = { ...saved.export, ...overrides };
-    const kind = exportSettings.captionOnly
-      ? 'captions'
-      : exportSettings.preview
-        ? 'preview'
-        : 'hd';
+    if (isExporting) return;
 
+    const wantsPreview = overrides.preview ?? draft?.export?.preview ?? false;
+    const kind = overrides.captionOnly ? 'captions' : wantsPreview ? 'preview' : 'hd';
     setIsExporting(true);
     setActiveJobKind(kind);
-    setJob({ status: 'queued', progress: 0, preview: Boolean(exportSettings.preview) });
+
+    // Validate before saving so an invalid job never dirties the clip.
+    if (draft?.export?.renderMode === 'gaming' && draft.export.facecamEnabled && !draft.export.facecamAssetId) {
+      setIsExporting(false);
+      toast.warning('Choose a facecam asset', {
+        body: 'Facecam PiP is on, but no overlay asset is selected.',
+      });
+      return;
+    }
+
+    let saved;
+    try {
+      // Persist the creator's real settings only. Preview overrides below are
+      // job-specific and never rewrite the saved HD configuration.
+      saved = await save();
+    } catch (error) {
+      setIsExporting(false);
+      toast.error('Could not save render settings', { body: error?.message ?? 'Please try again.' });
+      return;
+    }
+    if (!saved) {
+      setIsExporting(false);
+      return;
+    }
+
+    const exportSettings = { ...(saved.export ?? {}), ...overrides };
+    const preview = Boolean(exportSettings.preview);
+    const resolution = matchingResolution(saved.aspectRatio, exportSettings.resolution, preview);
+    const exportSettingsForJob = { ...exportSettings, resolution };
+
+    setJob({ status: 'queued', progress: 0, preview, jobId: null });
 
     try {
       const created = await clipService.exportClip(saved.id, {
-        format: exportSettings.format,
-        resolution: exportSettings.preview ? (exportSettings.resolution === '854x480' ? '854x480' : '480x854') : exportSettings.resolution,
+        format: exportSettingsForJob.format,
+        resolution,
         aspectRatio: saved.aspectRatio,
-        burnCaptions: exportSettings.burnCaptions,
-        captionPresetId: draft.caption?.presetId,
-        captionText: draft.caption?.text,
-        captionPosition: draft.caption?.position,
-        captionSegments: draft.caption?.segments || undefined,
-        keywordHighlight: Boolean(draft.caption?.keywordHighlight),
-        highlightColor: draft.caption?.highlightColor || undefined,
-        hookBanner: draft.hookBanner || undefined,
-        renderMode: exportSettings.renderMode || 'default',
-        backgroundAssetId: exportSettings.backgroundAssetId || undefined,
-        preview: Boolean(exportSettings.preview),
-        captionOnly: Boolean(exportSettings.captionOnly),
-        watermark: Boolean(exportSettings.watermark || exportSettings.preview || watermarkRequired),
+        burnCaptions: exportSettingsForJob.burnCaptions,
+        captionPresetId: saved.caption?.presetId,
+        captionText: saved.caption?.text,
+        captionPosition: saved.caption?.position,
+        captionSegments: saved.caption?.segments || undefined,
+        keywordHighlight: Boolean(saved.caption?.keywordHighlight),
+        highlightColor: saved.caption?.highlightColor || undefined,
+        hookBanner: saved.hookBanner || undefined,
+        renderMode: exportSettingsForJob.renderMode || 'default',
+        backgroundAssetId: exportSettingsForJob.backgroundAssetId || undefined,
+        preview,
+        captionOnly: Boolean(exportSettingsForJob.captionOnly),
+        watermark: Boolean(watermarkRequired || exportSettingsForJob.watermark || preview),
         deviceId: getDeviceId(),
-        autoZoom: Boolean(exportSettings.autoZoom),
-        deadAirRemoval: Boolean(exportSettings.deadAirRemoval),
-        sfxEnabled: Boolean(exportSettings.sfxEnabled),
-        facecamEnabled: Boolean(exportSettings.facecamEnabled),
-        facecamAssetId: exportSettings.facecamAssetId || undefined,
-        facecamBox: exportSettings.facecamBox || undefined,
-        frameRate: exportSettings.frameRate ? Number(exportSettings.frameRate) : undefined,
+        autoZoom: Boolean(exportSettingsForJob.autoZoom),
+        deadAirRemoval: Boolean(exportSettingsForJob.deadAirRemoval),
+        sfxEnabled: Boolean(exportSettingsForJob.sfxEnabled),
+        facecamEnabled: Boolean(exportSettingsForJob.facecamEnabled),
+        facecamAssetId: exportSettingsForJob.facecamAssetId || undefined,
+        facecamBox: exportSettingsForJob.facecamBox || undefined,
+        frameRate: exportSettingsForJob.frameRate ? Number(exportSettingsForJob.frameRate) : undefined,
       });
 
-      trackExport({ ...created, clipId: saved.id, title: saved.title, preview: Boolean(exportSettings.preview) });
-      setJob({ ...created, preview: Boolean(exportSettings.preview) });
-      watchExport(created.jobId);
+      // The queue endpoint returns `jobId`; the store keys exports by `id`.
+      const key = created.jobId ?? created.id;
+      const tracked = {
+        ...created,
+        id: key,
+        jobId: key,
+        clipId: saved.id,
+        title: saved.title,
+        preview,
+      };
+      trackExport(tracked);
+      setJob(tracked);
+      watchExport(key, saved);
     } catch (error) {
       setIsExporting(false);
       setJob(null);
-      toast.error('Could not queue the render', { body: error.message });
+      toast.error('Could not queue the render', { body: error?.message ?? 'Please try again.' });
     }
   };
 
-  const onExport = () => {
-    setExportSettings({ preview: false });
-    queueRender({ preview: false, watermark: Boolean(draft?.export?.watermark) });
-  };
+  const onExport = () => queueRender({ preview: false });
 
-  const onExportPreview = () => {
-    setExportSettings({ preview: true, watermark: true, resolution: '480x854', frameRate: 30 });
-    queueRender({ preview: true, watermark: true, resolution: '480x854', frameRate: 30 });
-  };
+  const onExportPreview = () =>
+    queueRender({
+      preview: true,
+      watermark: true,
+      resolution: PREVIEW_RESOLUTIONS[draft?.aspectRatio] ?? PREVIEW_RESOLUTIONS['9:16'],
+      frameRate: 30,
+    });
 
-  const onApproveHD = () => {
-    setExportSettings({ preview: false, resolution: '1080x1920', frameRate: 30 });
-    queueRender({ preview: false, watermark: Boolean(draft?.export?.watermark), resolution: '1080x1920', frameRate: 30 });
-  };
+  // Preview overrides were never saved, so approving simply renders the
+  // creator's stored settings with preview mode turned off.
+  const onApproveHD = () => queueRender({ preview: false });
 
   const onRerenderCaptions = () => {
     queueRender({ captionOnly: true, burnCaptions: true, preview: Boolean(job?.preview) });
@@ -481,7 +730,7 @@ export function ClipEditor({ clipId }) {
 
   /** Stop a queued or running render. */
   const onCancelExport = useCallback(async () => {
-    const jobId = job?.jobId;
+    const jobId = job?.jobId ?? job?.id;
     abortExportRef.current?.abort();
     abortExportRef.current = null;
     setIsExporting(false);
@@ -489,24 +738,28 @@ export function ClipEditor({ clipId }) {
 
     try {
       const cancelled = await clipService.cancelExportJob(jobId);
-      setJob(cancelled);
+      // The cancel endpoint returns a small descriptor; keep job metadata so
+      // the terminal panel still knows the format and preview state.
+      setJob((current) => ({ ...current, ...cancelled, jobId }));
     } catch (error) {
-      toast.error('Could not cancel the render', { body: error.message });
+      toast.error('Could not cancel the render', { body: error?.message ?? 'Please try again.' });
     }
   }, [job, toast]);
 
   /** Fetch the finished file through the tokenised link and save it. */
   const onDownloadVideo = async () => {
-    if (!job?.jobId) return;
+    const jobId = job?.jobId ?? job?.id;
+    if (!jobId) return;
     setIsDownloading(true);
     try {
-      const link = await clipService.getDownloadUrl(job.jobId);
+      const link = await clipService.getDownloadUrl(jobId);
       const extension = job.format ?? draft.export.format ?? 'mp4';
-      const filename = `${(draft.title || 'clip').replace(/[^\w.-]+/g, '-').toLowerCase()}.${extension}`;
+      const fallbackName = `${(draft.title || 'clip').replace(/[^\w.-]+/g, '-').toLowerCase()}.${extension}`;
+      const filename = link.fileName || fallbackName;
       await downloadFile(link.url, filename);
       toast.success('Downloaded', { body: filename });
     } catch (error) {
-      toast.error('Download failed', { body: error.message });
+      toast.error('Download failed', { body: error?.message ?? 'Please try again.' });
     } finally {
       setIsDownloading(false);
     }
@@ -557,15 +810,25 @@ export function ClipEditor({ clipId }) {
       {/* --- Sticky action bar --- */}
       <div className="sticky top-16 z-30 -mx-4 border-b border-line bg-ink-950/85 px-4 py-3 backdrop-blur-md sm:-mx-6 sm:px-6">
         <div className="flex flex-wrap items-center gap-3">
-          <Button as={Link} to="/app/clips" size="sm" variant="secondary">
+          <Button
+            as={Link}
+            to="/app/clips"
+            size="sm"
+            variant="secondary"
+            onClick={(event) => {
+              if (isDirty && !window.confirm('Discard unsaved changes and leave the editor?')) {
+                event.preventDefault();
+              }
+            }}
+          >
             <ArrowLeft aria-hidden className="size-3.5" />
             Clips
           </Button>
 
           <div className="min-w-0 flex-1">
-            <h1 className="truncate text-[15px] font-semibold text-primary">{clip.title}</h1>
+            <h1 className="truncate text-[15px] font-semibold text-primary">{draft.title}</h1>
             <p className="tabular flex items-center gap-2 text-[11.5px] text-faint">
-              <span>{formatClock(clip.startSec)} – {formatClock(clip.endSec)}</span>
+              <span>{formatClock(draft.startSec)} – {formatClock(draft.endSec)}</span>
               <span aria-hidden>·</span>
               <span>{formatClock(durationSec)} long</span>
               {isDirty && (
@@ -608,15 +871,17 @@ export function ClipEditor({ clipId }) {
                 onTimeUpdate={setPlayhead}
                 preset={preset}
                 captionText={draft.caption?.text}
-                showCaptions={settings.preferences.showCaptionsDefault}
+                captionPosition={draft.caption?.position}
+                showCaptions={showCaptions}
+                onToggleCaptions={() => setShowCaptions((value) => !value)}
                 autoPlay={settings.preferences.autoplayPreview}
                 timeBase={isRenderReady ? draft.startSec : 0}
                 renderReady={isRenderReady}
                 renderMode={draft.export?.renderMode || preset?.renderMode}
                 facecamEnabled={Boolean(draft.export?.facecamEnabled)}
                 facecamBox={draft.export?.facecamBox || draft.meta?.facecamBoxSuggestion}
-                backgroundUrl={vaultItems.find((i) => i.id === draft.export?.backgroundAssetId)?.mediaUrl || null}
-                facecamUrl={vaultItems.find((i) => i.id === draft.export?.facecamAssetId)?.mediaUrl || null}
+                backgroundUrl={resolveUrl(vaultItems.find((i) => i.id === draft.export?.backgroundAssetId)?.mediaUrl || null)}
+                facecamUrl={resolveUrl(vaultItems.find((i) => i.id === draft.export?.facecamAssetId)?.mediaUrl || null)}
               />
             </div>
 
@@ -628,7 +893,7 @@ export function ClipEditor({ clipId }) {
                 onClick={onTogglePlay}
                 className="min-w-24"
                 disabled={!sourceUrl}
-                title={sourceUrl ? undefined : 'Upload this video in this session to preview it'}
+                title={sourceUrl ? undefined : (project ? 'Source media is not available for this project' : 'Loading project source…')}
               >
                 {isPlaying ? (
                   <>
@@ -655,6 +920,16 @@ export function ClipEditor({ clipId }) {
               >
                 <SkipForward aria-hidden className="size-4" />
               </IconButton>
+              <IconButton
+                label={showCaptions ? 'Hide captions' : 'Show captions'}
+                variant={showCaptions ? 'subtle' : 'ghost'}
+                aria-pressed={showCaptions}
+                disabled={isRenderReady}
+                title={isRenderReady ? 'Captions are baked into this render' : undefined}
+                onClick={() => setShowCaptions((value) => !value)}
+              >
+                <Captions aria-hidden className="size-4" />
+              </IconButton>
 
               <p className="tabular ml-auto text-[12px] text-secondary">
                 {formatClock(Math.max(0, playhead - draft.startSec))} /{' '}
@@ -669,7 +944,7 @@ export function ClipEditor({ clipId }) {
               subtitle="Zoom, trim and jump to the moments the analysis found."
               actions={
                 <span className="tabular text-[11px] text-faint">
-                  Space play · ←/→ seek · I/O trim · M marker
+                  Space play · ←/→ seek · I/O trim · M marker · 0 fit · ⌘/Ctrl+S save
                 </span>
               }
             />
@@ -731,7 +1006,8 @@ export function ClipEditor({ clipId }) {
                 endSec={draft.endSec}
                 sourceDuration={bounds.sourceDuration}
                 playheadSec={playhead}
-                markers={showMarkers ? timelineMarkers : []}
+                markers={timelineMarkers}
+                showMarkers={showMarkers}
                 snapToMarkers={snapToMarkers}
                 onChange={setTrim}
                 onScrub={seek}
@@ -740,9 +1016,10 @@ export function ClipEditor({ clipId }) {
           </Panel>
 
           {!sourceUrl && (
-            <p className="text-center text-[11px] leading-relaxed text-faint">
-              The source video is not available on this project, so the preview shows a generated
-              poster. The trim and captions are still applied exactly as shown.
+            <p className="text-center text-[11px] leading-relaxed text-faint" role="status">
+              {project
+                ? 'No playable source URL is attached to this project, so the preview shows a framed poster. Trim and caption controls still work.'
+                : 'Loading project source… The preview will appear as soon as the project is available.'}
             </p>
           )}
         </div>
@@ -799,7 +1076,7 @@ export function ClipEditor({ clipId }) {
                 <SegmentedControl
                   options={statusOptions}
                   value={clip.status}
-                  onChange={(value) => setClipStatus([clip.id], value)}
+                  onChange={(value) => patchClip(clip.id, { status: value })}
                   fullWidth
                 />
               </div>
@@ -881,6 +1158,11 @@ export function ClipEditor({ clipId }) {
                       Shuffle
                     </Button>
                   </div>
+                  {vaultError && (
+                    <p className="rounded-md border border-warning/25 bg-warning/[0.07] px-2 py-1.5 text-[11px] text-warning">
+                      Vault unavailable: {vaultError}
+                    </p>
+                  )}
                   <p className="text-[11px] text-faint">Swaps gameplay background for export only; no reanalysis needed. Save to persist.</p>
                   {vaultCategories.length > 1 && (
                     <div className="flex flex-wrap gap-1.5">
@@ -889,6 +1171,7 @@ export function ClipEditor({ clipId }) {
                           key={category}
                           type="button"
                           onClick={() => setVaultCategory(category)}
+                          aria-pressed={vaultCategory === category}
                           className={`rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide ${vaultCategory === category ? 'border-brand-400 bg-brand-500/15 text-brand-200' : 'border-line text-faint hover:text-secondary'}`}
                         >
                           {category}
@@ -932,6 +1215,8 @@ export function ClipEditor({ clipId }) {
               transcript={clip.transcript}
               currentTime={playhead}
               onSeek={seek}
+              clipStartSec={draft.startSec}
+              clipEndSec={draft.endSec}
             />
           </Panel>
 
@@ -955,6 +1240,12 @@ export function ClipEditor({ clipId }) {
             watermarkRequired={watermarkRequired}
           />
 
+          {!job && exportHistoryError && (
+            <p className="rounded-md border border-warning/25 bg-warning/[0.07] px-3 py-2 text-[11px] text-warning">
+              Render history could not load: {exportHistoryError}
+            </p>
+          )}
+
           {/* Live render state, driven by the server's job resource. */}
           {job && (
             <Panel>
@@ -967,7 +1258,11 @@ export function ClipEditor({ clipId }) {
                       ? (job.error ?? 'The worker could not finish this render.')
                       : job.status === 'cancelled'
                         ? 'Cancelled before it finished.'
-                        : 'Encoding on the backend.'
+                        : job.status === 'pending_backend'
+                          ? 'The server has no FFmpeg renderer configured.'
+                          : job.status === 'status-unknown'
+                            ? 'Status could not be confirmed. The render may still finish.'
+                            : 'Encoding on the backend.'
                 }
                 actions={
                   job.status === 'complete' ? (
@@ -991,6 +1286,22 @@ export function ClipEditor({ clipId }) {
                         Download
                       </Button>
                     </div>
+                  ) : job.status === 'status-unknown' ? (
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="xs"
+                        variant="secondary"
+                        loading={isExporting}
+                        onClick={() =>
+                          watchExport(job.jobId ?? job.id, latestClipRef.current ?? clip)
+                        }
+                      >
+                        Retry status
+                      </Button>
+                      <Button size="xs" variant="ghost" onClick={onCancelExport}>
+                        Cancel
+                      </Button>
+                    </div>
                   ) : isExporting ? (
                     <Button size="xs" variant="ghost" onClick={onCancelExport}>
                       Cancel
@@ -998,7 +1309,17 @@ export function ClipEditor({ clipId }) {
                   ) : null
                 }
               />
-              <div className="px-4 pb-4 sm:px-5 sm:pb-5">
+              <div className="space-y-2 px-4 pb-4 sm:px-5 sm:pb-5">
+                {exportHistoryError && (
+                  <p className="rounded-md border border-warning/25 bg-warning/[0.07] px-2 py-1.5 text-[11px] text-warning">
+                    Render history could not load: {exportHistoryError}
+                  </p>
+                )}
+                {job.status === 'complete' && (
+                  <p className="text-[11px] text-faint">
+                    Preview source: {isRenderReady ? 'rendered file (matches current edits)' : 'live clip draft'}
+                  </p>
+                )}
                 {isExporting ? (
                   <>
                     <ProgressBar
@@ -1023,7 +1344,7 @@ export function ClipEditor({ clipId }) {
                     ) : (
                       <>
                         <CircleAlert aria-hidden className="size-3 text-warning" />
-                        {job.status}
+                        {job.status === 'status-unknown' ? 'Status unconfirmed' : job.status}
                       </>
                     )}
                   </p>
@@ -1047,14 +1368,18 @@ export function ClipEditor({ clipId }) {
       <ConfirmDialog
         open={confirmDiscard}
         onClose={() => setConfirmDiscard(false)}
+        busy={isDiscarding}
         onConfirm={async () => {
-          setConfirmDiscard(false);
+          setIsDiscarding(true);
           try {
             await discardClip(clip.id);
+            setConfirmDiscard(false);
             toast.success('Clip discarded');
             navigate('/app/clips');
           } catch (error) {
-            toast.error('Could not discard this clip', { body: error.message });
+            toast.error('Could not discard this clip', { body: error?.message ?? 'Please try again.' });
+          } finally {
+            setIsDiscarding(false);
           }
         }}
         title="Discard this clip?"
@@ -1077,7 +1402,7 @@ export function ClipEditor({ clipId }) {
         ) : (
           <>
             <Check aria-hidden className="size-3 text-success" />
-            Changes are saved to your ClipForge server.
+            No unsaved changes.
           </>
         )}
       </p>
