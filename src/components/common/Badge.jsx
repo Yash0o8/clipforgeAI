@@ -1,6 +1,7 @@
 const TONES = {
   neutral: 'bg-ink-750 text-secondary border-line-strong',
-  brand: 'bg-brand-500/12 text-brand-400 border-brand-500/25',
+  brand: 'bg-violet-500/12 text-violet-200 border-violet-400/25',
+  amber: 'bg-amber-400/12 text-amber-300 border-amber-400/25',
   success: 'bg-success/12 text-success border-success/25',
   warning: 'bg-warning/12 text-warning border-warning/25',
   danger: 'bg-danger/12 text-danger border-danger/25',
@@ -16,7 +17,8 @@ const SIZES = {
 
 const DOT_TONES = {
   neutral: 'bg-faint',
-  brand: 'bg-brand-400',
+  brand: 'bg-violet-300',
+  amber: 'bg-amber-300',
   success: 'bg-success',
   warning: 'bg-warning',
   danger: 'bg-danger',
@@ -28,7 +30,7 @@ const DOT_TONES = {
  * Compact status pill.
  *
  * @param {object} props
- * @param {'neutral'|'brand'|'success'|'warning'|'danger'|'info'|'outline'} [props.tone]
+ * @param {'neutral'|'brand'|'amber'|'success'|'warning'|'danger'|'info'|'outline'} [props.tone]
  * @param {'xs'|'sm'|'md'} [props.size]
  * @param {boolean} [props.dot]  Prepend a status dot.
  * @param {boolean} [props.pulse]  Animate the dot (for live statuses).

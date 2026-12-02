@@ -22,7 +22,7 @@ function RowAction({ label, onClick, icon: Icon, tone = 'default', disabled }) {
       disabled={disabled}
       aria-label={label}
       title={disabled ? `${label} — requires a finished project` : label}
-      className={`inline-flex size-7 items-center justify-center rounded-md border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-400 disabled:cursor-not-allowed disabled:opacity-40 ${
+      className={`inline-flex size-7 items-center justify-center rounded-md border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 disabled:cursor-not-allowed disabled:opacity-40 ${
         tone === 'danger'
           ? 'border-line-strong text-faint hover:border-danger/40 hover:bg-danger/10 hover:text-danger'
           : 'border-line-strong text-secondary hover:border-brand-500/50 hover:bg-brand-500/10 hover:text-brand-300'
@@ -98,7 +98,7 @@ export function ClipCard({
               />
               <span
                 aria-hidden
-                className={`flex size-4 items-center justify-center rounded border transition-colors peer-checked:border-brand-500 peer-checked:bg-brand-500 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-brand-400 ${
+                className={`flex size-4 items-center justify-center rounded border transition-colors peer-checked:border-brand-500 peer-checked:bg-brand-500 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-amber-300 ${
                   isSelected ? 'border-brand-500 bg-brand-500' : 'border-white/40 bg-transparent'
                 }`}
               >
@@ -186,7 +186,7 @@ export function ClipCard({
           <div className="mt-auto flex items-center gap-1.5 pt-3">
             <Link
               to={editorPath}
-              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line-strong px-2.5 text-[12px] font-medium text-secondary transition-colors hover:border-brand-500/50 hover:bg-brand-500/10 hover:text-brand-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-400"
+              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line-strong px-2.5 text-[12px] font-medium text-secondary transition-colors hover:border-brand-500/50 hover:bg-brand-500/10 hover:text-brand-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300"
             >
               <Pencil aria-hidden className="size-3" />
               Edit

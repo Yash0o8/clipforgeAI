@@ -289,11 +289,14 @@ export function ClipPreview({
   renderMode = null,
   facecamEnabled = false,
   facecamBox = null,
+  shortsLayout = 'top_band',
+  shortsFaceBox = null,
   renderReady = false,
   className = '',
 }) {
   const containerRef = useRef(null);
   const videoRef = useRef(null);
+  const shortsFaceRef = useRef(null);
   const captionDescriptionId = useId();
   const { width, height } = useElementSize(containerRef);
   const [muted, setMuted] = useState(false);
@@ -310,8 +313,11 @@ export function ClipPreview({
   const aspectValue = clip?.aspectRatio === '1:1' ? 1 : clip?.aspectRatio === '16:9' ? 16 / 9 : 9 / 16;
   const mode = renderMode ?? clip?.renderMode ?? clip?.export?.renderMode ?? 'default';
   const isSplit = mode === 'split_screen' && !renderReady;
+  const isShorts = mode === 'shorts_facecam' && !renderReady;
+  const shortsCorner = isShorts && shortsLayout === 'corner_pip';
   const showFacecam = mode === 'gaming' && facecamEnabled && Boolean(facecamUrl) && !renderReady;
   const box = facecamBox ?? clip?.facecamBox ?? { x: 0.72, y: 0.04, w: 0.24, h: 0.24 };
+  const faceBox = shortsFaceBox ?? box ?? { x: 0.68, y: 0.05, w: 0.28, h: 0.24 };
 
   // Exact frame box: fit the ratio inside the measured container.
   const frameWidth = width > 0 ? Math.min(width, height * aspectValue) : 0;
@@ -350,8 +356,10 @@ export function ClipPreview({
     if (isPlaying) {
       // Autoplay can be refused by the browser; the paused state stays correct.
       video.play().catch(() => {});
+      shortsFaceRef.current?.play().catch(() => {});
     } else {
       video.pause();
+      shortsFaceRef.current?.pause();
     }
   }, [hasSource, isPlaying, clip, sourceUrl, windowStart, windowEnd]);
 
@@ -363,7 +371,9 @@ export function ClipPreview({
     // editor repeat the same seek without React skipping the effect.
     const time = typeof seekTo === 'object' ? seekTo.time : seekTo;
     if (!Number.isFinite(Number(time))) return;
-    video.currentTime = Math.max(0, toMediaTime(Number(time)));
+    const mediaTime = Math.max(0, toMediaTime(Number(time)));
+    video.currentTime = mediaTime;
+    if (shortsFaceRef.current) shortsFaceRef.current.currentTime = mediaTime;
   }, [seekTo, hasSource, sourceUrl, retryKey, toMediaTime]);
 
   /* --- Autoplay on open --------------------------------------------------- */
@@ -377,6 +387,10 @@ export function ClipPreview({
     video.currentTime = Math.max(0, windowStart);
     video.muted = true;
     setMuted(true);
+    if (shortsFaceRef.current) {
+      shortsFaceRef.current.currentTime = Math.max(0, windowStart);
+      shortsFaceRef.current.play().catch(() => {});
+    }
     video.play().then(() => onPlayingChange?.(true)).catch(() => {});
   }, [hasSource, sourceUrl, retryKey, autoPlay, windowStart, onPlayingChange]);
 
@@ -395,6 +409,10 @@ export function ClipPreview({
         : windowEnd;
       if (video.currentTime >= effectiveEnd) {
         video.currentTime = Math.max(0, windowStart);
+      }
+      const faceVideo = shortsFaceRef.current;
+      if (faceVideo && Math.abs(faceVideo.currentTime - video.currentTime) > 0.15) {
+        faceVideo.currentTime = video.currentTime;
       }
       onTimeUpdate?.(video.currentTime + timeBase);
     };
@@ -429,6 +447,7 @@ export function ClipPreview({
     const pauseIfPlaying = () => {
       if (video.paused) return;
       video.pause();
+      shortsFaceRef.current?.pause();
       onPlayingChange?.(false);
     };
     const onVisibility = () => {
@@ -486,7 +505,102 @@ export function ClipPreview({
             />
           ) : (
             <>
-              {isSplit ? (
+              {isShorts && !shortsCorner ? (
+                <div className="absolute inset-0 grid grid-rows-[28%_72%] bg-black">
+                  <div className="relative overflow-hidden border-b border-white/15 bg-black">
+                    <video
+                      key={`shorts-face-${retryKey}`}
+                      ref={shortsFaceRef}
+                      src={sourceUrl}
+                      playsInline
+                      preload="metadata"
+                      muted
+                      className="absolute inset-0 size-full cursor-pointer object-cover"
+                      style={{
+                        objectPosition: `${Math.round((faceBox.x + faceBox.w / 2) * 100)}% 30%`,
+                      }}
+                      aria-label={`Auto Shorts face preview of ${clip?.title ?? 'clip'}`}
+                      onError={() => markMediaError()}
+                      onLoadedData={() => clearMediaError()}
+                      onLoadedMetadata={(event) => {
+                        const video = event.currentTarget;
+                        if (video.currentTime < windowStart || video.currentTime > windowEnd) {
+                          video.currentTime = Math.max(0, windowStart);
+                        }
+                      }}
+                    />
+                    <span className="pointer-events-none absolute top-1.5 left-1.5 rounded bg-black/60 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-amber-200 uppercase">
+                      Face · auto
+                    </span>
+                  </div>
+                  <div className="relative overflow-hidden bg-ink-950">
+                    <video
+                      key={`shorts-game-${retryKey}`}
+                      ref={videoRef}
+                      src={sourceUrl}
+                      playsInline
+                      preload="metadata"
+                      muted={muted}
+                      className="absolute inset-0 size-full cursor-pointer object-cover"
+                      aria-label={`Auto Shorts gameplay preview of ${clip?.title ?? 'clip'}`}
+                      aria-describedby={showCaptions && spokenCaption ? captionDescriptionId : undefined}
+                      onError={() => markMediaError()}
+                      onLoadedData={() => clearMediaError()}
+                      onEnded={() => onPlayingChange?.(false)}
+                      onLoadedMetadata={(event) => {
+                        const video = event.currentTarget;
+                        if (video.currentTime < windowStart || video.currentTime > windowEnd) {
+                          video.currentTime = Math.max(0, windowStart);
+                        }
+                      }}
+                    />
+                    <span className="pointer-events-none absolute bottom-1.5 left-1.5 rounded bg-black/60 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-white/70 uppercase">
+                      Gameplay
+                    </span>
+                  </div>
+                </div>
+              ) : isShorts && shortsCorner ? (
+                <>
+                  <video
+                    key={`shorts-base-${retryKey}`}
+                    ref={videoRef}
+                    src={sourceUrl}
+                    playsInline
+                    preload="metadata"
+                    muted={muted}
+                    className="absolute inset-0 size-full cursor-pointer object-cover"
+                    aria-label={`Auto Shorts gameplay preview of ${clip?.title ?? 'clip'}`}
+                    aria-describedby={showCaptions && spokenCaption ? captionDescriptionId : undefined}
+                    onError={() => markMediaError()}
+                    onLoadedData={() => clearMediaError()}
+                    onEnded={() => onPlayingChange?.(false)}
+                    onLoadedMetadata={(event) => {
+                      const video = event.currentTarget;
+                      if (video.currentTime < windowStart || video.currentTime > windowEnd) {
+                        video.currentTime = Math.max(0, windowStart);
+                      }
+                    }}
+                  />
+                  <video
+                    key={`shorts-corner-face-${retryKey}`}
+                    ref={shortsFaceRef}
+                    src={sourceUrl}
+                    playsInline
+                    preload="metadata"
+                    muted
+                    className="absolute z-10 rounded-lg border border-white/25 object-cover shadow-[0_8px_24px_rgba(0,0,0,0.6)]"
+                    style={{
+                      left: `${faceBox.x * 100}%`,
+                      top: `${faceBox.y * 100}%`,
+                      width: `${faceBox.w * 100}%`,
+                      height: `${faceBox.h * 100}%`,
+                    }}
+                    aria-label={`Auto Shorts facecam preview of ${clip?.title ?? 'clip'}`}
+                    onError={() => markMediaError()}
+                    onLoadedData={() => clearMediaError()}
+                  />
+                </>
+              ) : isSplit ? (
                 <div className="absolute inset-0 grid grid-rows-2 bg-black">
                   <div className="relative overflow-hidden bg-black">
                     <video
@@ -580,7 +694,7 @@ export function ClipPreview({
               preset={preset}
               caption={clip?.caption}
               captionText={captionText ?? clip?.caption?.text}
-              position={captionPosition ?? clip?.caption?.position}
+              position={isShorts ? 'center' : (captionPosition ?? clip?.caption?.position)}
               currentTime={currentTime}
               frameWidth={frameWidth}
             />
@@ -595,6 +709,9 @@ export function ClipPreview({
               <div className="absolute inset-y-0 left-2/3 border-l border-white/10" />
               {isSplit && (
                 <div className="absolute inset-x-0 top-1/2 border-t-2 border-dashed border-cyan-300/60" />
+              )}
+              {isShorts && !shortsCorner && (
+                <div className="absolute inset-x-0 top-[28%] border-t-2 border-dashed border-amber-300/60" />
               )}
             </div>
           )}
@@ -658,7 +775,7 @@ export function ClipPreview({
               type="button"
               onClick={() => onTogglePlay?.()}
               aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
-              className="absolute inset-0 flex items-center justify-center focus-visible:outline-2 focus-visible:outline-brand-400"
+              className="absolute inset-0 flex items-center justify-center focus-visible:outline-2 focus-visible:outline-amber-300"
             >
               {!isPlaying && (
                 <span className="flex size-12 items-center justify-center rounded-full bg-scrim/60 text-white backdrop-blur-sm transition-transform hover:scale-105">

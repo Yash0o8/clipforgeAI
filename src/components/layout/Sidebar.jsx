@@ -40,7 +40,7 @@ export function Sidebar({ onNavigate }) {
   );
 
   return (
-    <div className="flex h-full flex-col bg-ink-900">
+    <div className="flex h-full flex-col bg-ink-900/95">
       <div className="hairline-t flex h-16 shrink-0 items-center border-t-0 px-5">
         <NavLink to="/app/overview" onClick={onNavigate} aria-label="ClipForge AI home">
           <ClipForgeLogo />
@@ -61,9 +61,9 @@ export function Sidebar({ onNavigate }) {
                   to={item.to}
                   onClick={onNavigate}
                   className={({ isActive }) =>
-                    `group relative flex items-center gap-3 rounded-lg px-3 py-2.5 text-[13.5px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-400 ${
+                    `group relative flex items-center gap-3 rounded-lg px-3 py-2.5 text-[13.5px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 ${
                       isActive
-                        ? 'bg-brand-500/12 text-primary'
+                        ? 'bg-violet-500/12 text-primary'
                         : 'text-secondary hover:bg-ink-850 hover:text-primary'
                     }`
                   }
@@ -73,14 +73,14 @@ export function Sidebar({ onNavigate }) {
                       {/* Active rail: a colour cue that survives greyscale. */}
                       <span
                         aria-hidden
-                        className={`absolute top-1/2 left-0 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-brand-400 transition-opacity duration-150 ${
+                        className={`absolute top-1/2 left-0 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-amber-400 transition-opacity duration-150 ${
                           isActive ? 'opacity-100' : 'opacity-0'
                         }`}
                       />
                       <Icon
                         aria-hidden
                         className={`size-4.5 shrink-0 transition-colors ${
-                          isActive ? 'text-brand-400' : 'text-faint group-hover:text-secondary'
+                          isActive ? 'text-amber-300' : 'text-faint group-hover:text-secondary'
                         }`}
                       />
                       <span className="truncate">{item.label}</span>
@@ -94,7 +94,7 @@ export function Sidebar({ onNavigate }) {
       </nav>
 
       <div className="shrink-0 border-t border-line p-3">
-        <div className="rounded-lg border border-line bg-ink-850 p-3.5">
+        <div className="panel rounded-xl p-3.5">
           <p className="text-[11px] font-semibold uppercase tracking-wide text-faint">
             Your library
           </p>

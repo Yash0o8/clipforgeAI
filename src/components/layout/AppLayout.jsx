@@ -48,8 +48,8 @@ export function AppLayout() {
   }, [drawerOpen]);
 
   return (
-    <div className="min-h-dvh bg-ink-950">
-      <a href="#main-content" className="skip-link z-50 rounded-lg bg-brand-500 px-3 py-2 text-[13px] font-semibold text-white">
+    <div className="cf min-h-dvh">
+      <a href="#main-content" className="skip-link z-[100] rounded-lg bg-amber-400 px-3 py-2 text-[13px] font-bold text-[#1a1006]">
         Skip to main content
       </a>
 
@@ -66,7 +66,7 @@ export function AppLayout() {
           {drawerOpen && (
             <div className="fixed inset-0 z-40 lg:hidden">
               <motion.div
-                className="absolute inset-0 bg-ink-950/75 backdrop-blur-sm"
+                className="absolute inset-0 bg-ink-950/80 backdrop-blur-md"
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}

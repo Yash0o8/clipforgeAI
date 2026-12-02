@@ -246,7 +246,7 @@ export const CAPTION_PRESETS = [
       weight: 600,
       transform: 'none',
       color: '#ffffff',
-      highlight: '#c4b5fd',
+      highlight: '#b3a1ff',
       background: 'rgba(9, 9, 16, 0.62)',
       radius: 10,
       padding: '0.5em 0.85em',
@@ -406,6 +406,69 @@ export const CREATION_PRESETS = [
     aspectRatio: '9:16',
     captionPreset: 'bold',
   },
+  {
+    id: 'shorts_facecam',
+    label: 'Auto Shorts Reaction',
+    description: 'Detects the streamer face, stacks it above gameplay and centers the transcript.',
+    renderMode: 'shorts_facecam',
+    aspectRatio: '9:16',
+    captionPreset: 'creator',
+  },
+];
+
+/** Ready-made edit styles for the export panel. */
+export const CLIP_STYLE_PRESETS = [
+  {
+    id: 'gaming_reaction',
+    label: 'Gaming Reaction',
+    description: 'Face on top, gameplay below, centered Hinglish captions.',
+    icon: '🎮',
+    patch: {
+      renderMode: 'shorts_facecam',
+      shortsLayout: 'top_band',
+      captionPosition: 'center',
+      captionPreset: 'creator',
+      burnCaptions: true,
+      autoZoom: true,
+      deadAirRemoval: true,
+      sfxEnabled: true,
+      facecamEnabled: false,
+    },
+  },
+  {
+    id: 'podcast_short',
+    label: 'Podcast Short',
+    description: 'Talking-head band, punchy captions, no silent gaps.',
+    icon: '🎙️',
+    patch: {
+      renderMode: 'shorts_facecam',
+      shortsLayout: 'top_band',
+      captionPosition: 'center',
+      captionPreset: 'hormozi',
+      burnCaptions: true,
+      autoZoom: true,
+      deadAirRemoval: true,
+      sfxEnabled: false,
+      facecamEnabled: false,
+    },
+  },
+  {
+    id: 'corner_clutch',
+    label: 'Corner Clutch',
+    description: 'Full gameplay with a small auto face PiP and bold captions.',
+    icon: '⚡',
+    patch: {
+      renderMode: 'shorts_facecam',
+      shortsLayout: 'corner_pip',
+      captionPosition: 'center',
+      captionPreset: 'bold',
+      burnCaptions: true,
+      autoZoom: true,
+      deadAirRemoval: false,
+      sfxEnabled: true,
+      facecamEnabled: false,
+    },
+  },
 ];
 
 /* -------------------------------------------------------------------------- */
@@ -457,8 +520,14 @@ export const EXPORT_RESOLUTIONS = [
 
 export const RENDER_MODES = [
   { id: 'default', label: 'Default', description: 'Standard reframed clip' },
-  { id: 'split_screen', label: 'Split Screen', description: 'Top speaker, bottom gameplay' },
+  { id: 'shorts_facecam', label: 'Auto Shorts', description: 'Auto face + gameplay, center captions' },
+  { id: 'split_screen', label: 'Split Screen', description: 'Top speaker, bottom gameplay vault' },
   { id: 'gaming', label: 'Pro Gaming', description: 'Action-aware gaming layout' },
+];
+
+export const SHORTS_LAYOUTS = [
+  { id: 'top_band', label: 'Face top · gameplay bottom' },
+  { id: 'corner_pip', label: 'Full gameplay · corner face PiP' },
 ];
 
 /* -------------------------------------------------------------------------- */

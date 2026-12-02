@@ -22,7 +22,7 @@ export function PanelHeader({ title, subtitle, description, actions, children, c
   return (
     <header className={`flex flex-wrap items-start justify-between gap-3 px-4 pt-4 pb-3 sm:px-5 ${className}`}>
       <div className="min-w-0 flex-1">
-        {title && <h2 className="text-sm font-semibold text-primary">{title}</h2>}
+        {title && <h2 className="cf-display text-sm font-semibold text-primary">{title}</h2>}
         {helpText && <p className="mt-0.5 text-[12.5px] leading-relaxed text-secondary">{helpText}</p>}
         {children}
       </div>
@@ -44,7 +44,7 @@ export function SectionTitle({ title, subtitle, actions, className = '' }) {
   return (
     <div className={`flex flex-wrap items-end justify-between gap-3 ${className}`}>
       <div className="min-w-0">
-        <h2 className="text-[15px] font-semibold text-primary">{title}</h2>
+        <h2 className="cf-display text-[15px] font-semibold text-primary">{title}</h2>
         {subtitle && <p className="mt-0.5 text-[13px] text-secondary">{subtitle}</p>}
       </div>
       {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}

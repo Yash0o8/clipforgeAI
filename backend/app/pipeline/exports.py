@@ -69,6 +69,15 @@ def queue_export(
     caption_position = settings_from_request.get("captionPosition")
     caption_segments = settings_from_request.get("captionSegments") or caption.get("segments")
     render_mode = settings_from_request.get("renderMode") or stored_export.get("renderMode") or "default"
+    shorts_suggestion = clip_meta.get("shortsLayoutSuggestion")
+    shorts_layout = (
+        settings_from_request.get("shortsLayout")
+        or stored_export.get("shortsLayout")
+        or (shorts_suggestion.get("layout") if isinstance(shorts_suggestion, dict) else None)
+        or "top_band"
+    )
+    if shorts_layout not in ("top_band", "corner_pip"):
+        shorts_layout = "top_band"
     background_asset_id = settings_from_request.get("backgroundAssetId") or stored_export.get("backgroundAssetId")
     preview = bool(settings_from_request.get("preview"))
     watermark = bool(settings_from_request.get("watermark") or stored_export.get("watermark"))
@@ -97,6 +106,10 @@ def queue_export(
         # Previews are always branded, even for paid plans. The browser preview
         # and the approval render must agree on this.
         watermark = True
+
+    if render_mode == "shorts_facecam":
+        # Speech transcripts sit between the face band and the gameplay frame.
+        caption_position = "center"
 
     # Validate vault-backed overlays before queueing. Silently dropping a
     # selected facecam or gameplay background produces a render that does not
@@ -134,6 +147,7 @@ def queue_export(
                 "captionPosition": caption_position,
                 "captionSegments": caption_segments,
                 "renderMode": render_mode,
+                "shortsLayout": shorts_layout,
                 "backgroundAssetId": background_asset_id,
                 "preview": preview,
                 "watermark": watermark,
@@ -473,6 +487,7 @@ def run_export(
             caption_segments=options.get("captionSegments"),
             transcript=json.loads(clip.transcript_json or "[]"),
             render_mode=options.get("renderMode") or "default",
+            shorts_layout=options.get("shortsLayout") or "top_band",
             background_source=bg_source,
             watermark_text=(get_settings().free_watermark_text if options.get("watermark") else None),
             hook_banner=str(options.get("hookBanner") or "").strip() or None,

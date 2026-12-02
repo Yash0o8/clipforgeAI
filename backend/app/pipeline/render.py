@@ -58,6 +58,7 @@ class RenderRequest:
     # Transcript segments for the clip window, needed for karaoke word timings.
     transcript: list[dict[str, Any]] | None = None
     render_mode: str = "default"
+    shorts_layout: str = "top_band"
     background_source: Path | None = None
     watermark_text: str | None = None
     hook_banner: str | None = None
@@ -130,7 +131,7 @@ def _auto_zoom_timeline(request: RenderRequest) -> list[tuple[float, float, floa
 
     dur = max(0.1, request.duration)
     base = 1.03 if request.render_mode == "podcast" else 1.015
-    max_zoom = 1.12 if request.render_mode in ("podcast", "gaming") else 1.08
+    max_zoom = 1.12 if request.render_mode in ("podcast", "gaming", "shorts_facecam") else 1.08
     points: list[tuple[float, float]] = []
 
     for s in request.audio_spikes or []:
@@ -308,7 +309,7 @@ def _escape_expr(expr: str) -> str:
 
 def _face_crop_filter(request: RenderRequest, width: int, height: int) -> str | None:
     """Best-effort face-centered crop with dynamic zoom punch-ins."""
-    if request.render_mode not in ("podcast", "gaming") and not request.auto_zoom:
+    if request.render_mode not in ("podcast", "gaming", "shorts_facecam") and not request.auto_zoom:
         return None
     tracks = [t for t in request.face_tracks if isinstance(t, dict)]
     if not tracks:
@@ -357,7 +358,7 @@ def _face_crop_filter(request: RenderRequest, width: int, height: int) -> str | 
 
 def _center_zoom_filter(request: RenderRequest, width: int, height: int) -> str | None:
     """Dynamic center zoom fallback when no face tracks are available."""
-    if not request.auto_zoom and request.render_mode not in ("podcast", "gaming"):
+    if not request.auto_zoom and request.render_mode not in ("podcast", "gaming", "shorts_facecam"):
         return None
     timeline = _auto_zoom_timeline(request)
     default_zoom = 1.02 if request.render_mode == "podcast" else 1.01
@@ -374,6 +375,56 @@ def _center_zoom_filter(request: RenderRequest, width: int, height: int) -> str 
     crop_h = f"ih*({base_h_expr})"
     x = f"(iw-({crop_w}))/2"
     y = f"(ih-({crop_h}))/2"
+    return (
+        f"crop={_escape_expr(crop_w)}:{_escape_expr(crop_h)}:"
+        f"{_escape_expr(x)}:{_escape_expr(y)},"
+        f"scale={width}:{height}:flags=lanczos,setsar=1"
+    )
+
+
+def _shorts_face_crop_filter(request: RenderRequest, width: int, height: int) -> str:
+    """Face-centred crop for the Shorts layout.
+
+    Unlike `_face_crop_filter`, this keeps the crop aspect matched to the target
+    band/PiP box. That matters for the very wide face strip at the top of a
+    Shorts frame, where a square crop would be stretched and look wrong.
+    """
+    tracks = [t for t in request.face_tracks or [] if isinstance(t, dict)]
+    pts = []
+    for t in tracks:
+        try:
+            ts = float(t.get("t", 0.0))
+        except (TypeError, ValueError):
+            continue
+        if request.start_sec - 1.0 <= ts <= request.end_sec + 1.0:
+            pts.append(t)
+    pts = pts or tracks
+
+    if pts:
+        avg_cx = sum(float(p.get("cx", 0.5) or 0.5) for p in pts) / len(pts)
+        avg_cy = sum(float(p.get("cy", 0.4) or 0.4) for p in pts) / len(pts)
+        cx_expr = _face_position_expr(request, "cx", _clamp(avg_cx, 0.15, 0.85))
+        cy_expr = _face_position_expr(request, "cy", _clamp(avg_cy - 0.04, 0.15, 0.85))
+    else:
+        # Safe fallback when face detection was skipped: leave room for a
+        # typical talking-head in the upper third of the source frame.
+        cx_expr = "0.5000"
+        cy_expr = "0.3200"
+
+    timeline = _auto_zoom_timeline(request)
+    zoom_expr = _zoom_expr_for_timeline(timeline, 1.02)
+    src_aspect = 16 / 9
+    target_aspect = width / max(1, height)
+    aspect_ratio = src_aspect / target_aspect
+    # Fit the requested box aspect inside the source instead of clamping width
+    # and height independently: the latter silently stretches a corner PiP.
+    raw_w_expr = f"clip(1/({zoom_expr}),0.45,1.0)"
+    base_w_expr = f"min(({raw_w_expr}),{1 / aspect_ratio:.6f})"
+    base_h_expr = f"min(({raw_w_expr})*{aspect_ratio:.6f},1.0)"
+    crop_w = f"iw*({base_w_expr})"
+    crop_h = f"ih*({base_h_expr})"
+    x = f"clip(iw*({cx_expr})-({crop_w})/2,0,iw-({crop_w}))"
+    y = f"clip(ih*({cy_expr})-({crop_h})/2,0,ih-({crop_h}))"
     return (
         f"crop={_escape_expr(crop_w)}:{_escape_expr(crop_h)}:"
         f"{_escape_expr(x)}:{_escape_expr(y)},"
@@ -533,6 +584,12 @@ def _build_filter_graph(request: RenderRequest, width: int, height: int) -> tupl
     keeps = _keep_intervals(request)
     request._keep_intervals = keeps  # type: ignore[attr-defined]
 
+    # Shorts are composed face-top/gameplay-bottom; speech captions belong in
+    # the middle of the finished frame, between the two bands.
+    caption_position = request.caption_position
+    if request.render_mode == "shorts_facecam":
+        caption_position = "center"
+
     sub_filter = ""
     if request.burn_captions:
         cues = _build_cues(request, width, height, keeps=keeps)
@@ -542,7 +599,7 @@ def _build_filter_graph(request: RenderRequest, width: int, height: int) -> tupl
                 width,
                 height,
                 request.caption_preset_id,
-                request.caption_position,
+                caption_position,
                 highlight_color=request.highlight_color,
                 keyword_highlight=request.keyword_highlight,
                 keywords=request.keywords,
@@ -571,6 +628,64 @@ def _build_filter_graph(request: RenderRequest, width: int, height: int) -> tupl
     has_audio = _audio_present(request.source)
     pre_v = _build_trim_filter("0:v", keeps, out_label="[kept_v]") if len(keeps) > 1 else ""
     pre_a = _build_trim_filter("0:a", keeps, out_label="[kept_a]") if len(keeps) > 1 and has_audio else ""
+
+    if request.render_mode == "shorts_facecam":
+        # One source supplies both layers: the face/reaction band and the
+        # gameplay frame. No vault asset is required, so this works for any
+        # uploaded stream recording out of the box.
+        layout = str(request.shorts_layout or "top_band").strip().lower()
+        if layout not in ("top_band", "corner_pip"):
+            layout = "top_band"
+        src_v = "[kept_v]" if pre_v else "[0:v:0]"
+        graph = ""
+        if pre_v:
+            graph += pre_v + ";"
+
+        if layout == "corner_pip":
+            fc = request.facecam_box or {"x": 0.68, "y": 0.05, "w": 0.28, "h": 0.24}
+            x = _clamp(float(fc.get("x", 0.68)), 0.0, 0.95)
+            y = _clamp(float(fc.get("y", 0.05)), 0.0, 0.95)
+            w = _clamp(float(fc.get("w", 0.28)), 0.12, 0.55)
+            h = _clamp(float(fc.get("h", 0.24)), 0.12, 0.55)
+            overlay_w = max(64, int(width * w) // 2 * 2)
+            overlay_h = max(64, int(height * h) // 2 * 2)
+            overlay_x = int(width * x) // 2 * 2
+            overlay_y = int(height * y) // 2 * 2
+            base_filter = _center_zoom_filter(request, width, height) or _scale_pad_filter(width, height)
+            face_filter = _shorts_face_crop_filter(request, overlay_w, overlay_h)
+            graph += (
+                f"{src_v}split=2[shorts_game_src][shorts_face_src];"
+                f"[shorts_game_src]{base_filter}[base];"
+                f"[shorts_face_src]{face_filter}[cam];"
+                f"[base][cam]overlay={overlay_x}:{overlay_y}{sub_filter}{hook_banner}{watermark}[vout]"
+            )
+        else:
+            top_h = max(2, int(round(height * 0.28)) // 2 * 2)
+            bottom_h = height - top_h
+            face_filter = _shorts_face_crop_filter(request, width, top_h)
+            game_filter = _center_zoom_filter(request, width, bottom_h) or _scale_pad_filter(width, bottom_h)
+            graph += (
+                f"{src_v}split=2[shorts_face_src][shorts_game_src];"
+                f"[shorts_face_src]{face_filter}[face];"
+                f"[shorts_game_src]{game_filter}[game];"
+                f"[face][game]vstack=inputs=2{sub_filter}{hook_banner}{watermark}[vout]"
+            )
+
+        if pre_a or has_audio:
+            sfx = _build_sfx_audio_filter(request, keeps=keeps)
+            audio_in = "[kept_a]" if pre_a else "[0:a:0]"
+            if sfx:
+                if pre_a:
+                    graph += ";" + pre_a
+                graph += ";" + sfx
+                graph += f";{audio_in}[sfx]amix=inputs=2:duration=first:dropout_transition=0:weights=1 0.18[aout]"
+                return graph, ["-map", "[vout]", "-map", "[aout]"]
+        if pre_a:
+            graph += ";" + pre_a
+            return graph, ["-map", "[vout]", "-map", "[kept_a]"]
+        if has_audio:
+            return graph, ["-map", "[vout]", "-map", "0:a:0?"]
+        return graph, ["-map", "[vout]"]
 
     if request.render_mode == "split_screen" and request.background_source and request.background_source.exists():
         top_h = height // 2
@@ -932,7 +1047,7 @@ def _run(
         raise RenderError(f"ffmpeg timed out after {settings.ffmpeg_timeout_sec}s")
     if process.returncode != 0:
         raise RenderError(
-            f"ffmpeg failed ({process.returncode}): {stderr_text.strip()[:600]}"
+            f"ffmpeg failed ({process.returncode}): {stderr_text.strip()[:1200]}"
         )
 
 

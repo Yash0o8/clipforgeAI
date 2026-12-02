@@ -19,7 +19,7 @@ export function ToastViewport() {
   const { toasts, dismiss } = useToast();
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-16 z-40 flex flex-col items-center gap-2 p-4 pb-safe sm:inset-x-auto sm:right-0 sm:bottom-0 sm:items-end sm:p-5">
+    <div className="pointer-events-none fixed inset-x-0 bottom-16 z-50 flex flex-col items-center gap-2 p-4 pb-safe sm:inset-x-auto sm:right-0 sm:bottom-0 sm:items-end sm:p-5">
       <AnimatePresence initial={false}>
         {toasts.map((toast) => {
           const tone = TONES[toast.tone] ?? TONES.info;
@@ -53,7 +53,7 @@ export function ToastViewport() {
                       toast.action.onClick();
                       dismiss(toast.id);
                     }}
-                    className="mt-2 text-[12.5px] font-semibold text-brand-400 transition-colors hover:text-brand-300"
+                    className="mt-2 text-[12.5px] font-semibold text-amber-300 transition-colors hover:text-amber-200"
                   >
                     {toast.action.label}
                   </button>
@@ -64,7 +64,7 @@ export function ToastViewport() {
                 type="button"
                 onClick={() => dismiss(toast.id)}
                 aria-label={`Dismiss: ${toast.title}`}
-                className="shrink-0 rounded-md p-1.5 text-faint transition-colors hover:bg-ink-750 hover:text-primary focus-visible:outline-2 focus-visible:outline-brand-400"
+                className="shrink-0 rounded-md p-1.5 text-faint transition-colors hover:bg-ink-750 hover:text-primary focus-visible:outline-2 focus-visible:outline-amber-300"
               >
                 <X className="size-3.5" />
               </button>

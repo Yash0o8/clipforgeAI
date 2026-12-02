@@ -141,7 +141,7 @@ function TranscriptPanel({ transcript, currentTime, onSeek, clipStartSec, clipEn
               onClick={() => onSeek(segment.startSec)}
               aria-current={active ? 'true' : undefined}
               title={outside ? 'Outside this clip — jumps to the nearest clip edge' : undefined}
-              className={`flex w-full gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-ink-850 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-400 ${
+              className={`flex w-full gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-ink-850 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-amber-300 ${
                 active ? 'bg-brand-500/10' : outside ? 'opacity-55' : ''
               }`}
             >
@@ -676,6 +676,7 @@ export function ClipEditor({ clipId }) {
         highlightColor: saved.caption?.highlightColor || undefined,
         hookBanner: saved.hookBanner || undefined,
         renderMode: exportSettingsForJob.renderMode || 'default',
+        shortsLayout: exportSettingsForJob.shortsLayout || undefined,
         backgroundAssetId: exportSettingsForJob.backgroundAssetId || undefined,
         preview,
         captionOnly: Boolean(exportSettingsForJob.captionOnly),
@@ -878,6 +879,8 @@ export function ClipEditor({ clipId }) {
                 timeBase={isRenderReady ? draft.startSec : 0}
                 renderReady={isRenderReady}
                 renderMode={draft.export?.renderMode || preset?.renderMode}
+                shortsLayout={draft.export?.shortsLayout || 'top_band'}
+                shortsFaceBox={draft.meta?.shortsLayoutSuggestion?.facecamBox}
                 facecamEnabled={Boolean(draft.export?.facecamEnabled)}
                 facecamBox={draft.export?.facecamBox || draft.meta?.facecamBoxSuggestion}
                 backgroundUrl={resolveUrl(vaultItems.find((i) => i.id === draft.export?.backgroundAssetId)?.mediaUrl || null)}
@@ -1047,7 +1050,7 @@ export function ClipEditor({ clipId }) {
                         type="button"
                         onClick={() => setAspectRatio(item.id)}
                         aria-pressed={selected}
-                        className={`flex flex-col items-center gap-1.5 rounded-lg border px-2 py-2.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-400 ${
+                        className={`flex flex-col items-center gap-1.5 rounded-lg border px-2 py-2.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 ${
                           selected
                             ? 'border-brand-500/60 bg-brand-500/10'
                             : 'border-line-strong bg-ink-900 hover:border-line-hover'
@@ -1226,6 +1229,7 @@ export function ClipEditor({ clipId }) {
             onChangeAspectRatio={setAspectRatio}
             settings={draft.export}
             onChange={setExportSettings}
+            onChangeCaption={setCaptionSettings}
             onExport={onExport}
             onExportPreview={onExportPreview}
             onDownloadCaptions={onDownloadCaptions}

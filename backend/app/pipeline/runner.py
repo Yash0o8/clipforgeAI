@@ -47,6 +47,7 @@ from .analysis import (
     detect_frame_motion,
     detect_scene_cuts,
     suggest_facecam_box,
+    suggest_shorts_layout,
 )
 
 logger = logging.getLogger(__name__)
@@ -427,16 +428,25 @@ def build_clips(
     project_settings = project_settings or {}
     preset = (project_preset or "podcast").strip().lower()
     render_mode = project_settings.get("renderMode") or (
-        "split_screen" if preset == "split_screen" else "gaming" if preset == "gaming" else "default"
+        "shorts_facecam" if preset == "shorts_facecam"
+        else "split_screen" if preset == "split_screen"
+        else "gaming" if preset == "gaming"
+        else "default"
     )
     default_caption = project_settings.get("captionPreset")
     if not default_caption:
-        default_caption = "split_center" if preset == "split_screen" else "hormozi" if preset == "podcast" else "bold"
+        default_caption = (
+            "creator" if preset == "shorts_facecam"
+            else "split_center" if preset == "split_screen"
+            else "hormozi" if preset == "podcast"
+            else "bold"
+        )
 
     preset_cycle = {
         "podcast": ("hormozi", "bold", "clean", "creator", "minimal"),
         "split_screen": ("split_center", "hormozi", "bold", "clean", "creator"),
         "gaming": ("bold", "hormozi", "clean", "creator", "minimal"),
+        "shorts_facecam": ("creator", "bold", "hormozi", "clean", "karaoke"),
     }.get(preset, ("hormozi", "bold", "karaoke", "split_center", "creator"))
 
     results: list[dict[str, Any]] = []
@@ -467,7 +477,11 @@ def build_clips(
                     {
                         "text": candidate.caption,
                         "presetId": caption_preset,
-                        "position": "divider" if caption_preset == "split_center" or render_mode == "split_screen" else None,
+                        "position": (
+                            "center" if render_mode == "shorts_facecam"
+                            else "divider" if caption_preset == "split_center" or render_mode == "split_screen"
+                            else None
+                        ),
                         "keywordHighlight": True,
                     }
                 ),
@@ -477,6 +491,7 @@ def build_clips(
                         "resolution": "1080x1920",
                         "burnCaptions": True,
                         "renderMode": render_mode,
+                        "shortsLayout": project_settings.get("shortsLayout") or "top_band",
                         "backgroundAssetId": project_settings.get("backgroundAssetId"),
                         "preview": False,
                         "watermark": False,
@@ -852,7 +867,7 @@ def run_processing(
                     if spikes is not None:
                         analysis["audioSpikes"] = spikes
 
-                if settings.enable_scene_cut_detection and preset in ("podcast", "gaming", "split_screen") and not skip_visual:
+                if settings.enable_scene_cut_detection and preset in ("podcast", "gaming", "split_screen", "shorts_facecam") and not skip_visual:
                     cuts = _run_analysis_step(
                         executor,
                         "sceneCuts",
@@ -865,7 +880,7 @@ def run_processing(
                     )
                     if cuts is not None:
                         analysis["sceneCuts"] = cuts
-                elif settings.enable_scene_cut_detection and preset in ("podcast", "gaming", "split_screen") and skip_visual:
+                elif settings.enable_scene_cut_detection and preset in ("podcast", "gaming", "split_screen", "shorts_facecam") and skip_visual:
                     mark_skipped("sceneCuts")
 
                 if settings.enable_frame_motion_detection and not skip_visual:
@@ -889,7 +904,7 @@ def run_processing(
                 elif settings.enable_frame_motion_detection and skip_visual:
                     mark_skipped("motionPeaks")
 
-                if settings.enable_dead_air_removal and preset in ("podcast", "gaming"):
+                if settings.enable_dead_air_removal and preset in ("podcast", "gaming", "shorts_facecam"):
                     dead_air = _run_analysis_step(
                         executor,
                         "deadAirIntervals",
@@ -905,7 +920,7 @@ def run_processing(
 
                 # Face tracking is last: it is the most expensive detector and
                 # gameplay footage without a facecam rarely benefits from it.
-                if preset in ("podcast", "gaming") and settings.enable_face_tracking and not skip_visual:
+                if preset in ("podcast", "gaming", "shorts_facecam") and settings.enable_face_tracking and not skip_visual:
                     tracks = _run_analysis_step(
                         executor,
                         "faceTracks",
@@ -927,8 +942,12 @@ def run_processing(
                             facecam_box = suggest_facecam_box(tracks)
                             if facecam_box:
                                 analysis["facecamBoxSuggestion"] = facecam_box
-                elif preset in ("podcast", "gaming") and settings.enable_face_tracking and skip_visual:
+                        if preset == "shorts_facecam":
+                            analysis["shortsLayoutSuggestion"] = suggest_shorts_layout(tracks)
+                elif preset in ("podcast", "gaming", "shorts_facecam") and settings.enable_face_tracking and skip_visual:
                     mark_skipped("faceTracks")
+                    if preset == "shorts_facecam":
+                        analysis["shortsLayoutSuggestion"] = suggest_shorts_layout([])
             finally:
                 executor.shutdown(wait=False, cancel_futures=True)
 
@@ -1020,7 +1039,14 @@ def run_processing(
         )
         for payload in payloads:
             meta_json = json.loads(payload.get("meta_json") or "{}")
-            for k in ("faceTracks", "audioSpikes", "sceneCuts", "deadAirIntervals", "facecamBoxSuggestion"):
+            for k in (
+                "faceTracks",
+                "audioSpikes",
+                "sceneCuts",
+                "deadAirIntervals",
+                "facecamBoxSuggestion",
+                "shortsLayoutSuggestion",
+            ):
                 if k in project_settings:
                     meta_json[k] = project_settings[k]
             # Best-effort SFX hooks from spikes/keywords for downstream editors.
@@ -1034,6 +1060,14 @@ def run_processing(
                     export_json["facecamBox"] = suggested
                     export_json["facecamEnabled"] = bool(export_json.get("facecamEnabled") or False)
                     payload["export_json"] = json.dumps(export_json)
+            if preset == "shorts_facecam":
+                export_json = json.loads(payload.get("export_json") or "{}")
+                export_json["renderMode"] = "shorts_facecam"
+                export_json["shortsLayout"] = project_settings.get("shortsLayout") or "top_band"
+                export_json.setdefault("autoZoom", True)
+                export_json.setdefault("deadAirRemoval", True)
+                export_json.setdefault("sfxEnabled", True)
+                payload["export_json"] = json.dumps(export_json)
             payload["meta_json"] = json.dumps(meta_json)
         _persist_clips(session, project, payloads)
 

@@ -146,3 +146,24 @@ def test_dead_air_detection_decodes_video_audio_with_ffmpeg(monkeypatch, tmp_pat
     assert intervals[0]["startSec"] <= 0.1
     assert intervals[0]["endSec"] <= 1.2
     assert intervals[-1]["endSec"] >= 2.8
+
+
+def test_shorts_layout_suggestion_uses_detected_face_or_safe_fallback():
+    """Auto Shorts must report why it chose a composition, never fail silently."""
+    from app.pipeline.analysis import suggest_shorts_layout
+
+    detected = suggest_shorts_layout(
+        [
+            {"t": 0.0, "cx": 0.34, "cy": 0.28, "w": 0.2, "h": 0.2, "confidence": 0.9},
+            {"t": 1.0, "cx": 0.36, "cy": 0.3, "w": 0.2, "h": 0.2, "confidence": 0.8},
+        ]
+    )
+    assert detected["mode"] == "detected"
+    assert detected["confidence"] >= 0.8
+    assert 0.3 <= detected["facecamCenter"]["cx"] <= 0.4
+    assert detected["facecamBox"]["w"] > 0
+
+    fallback = suggest_shorts_layout([])
+    assert fallback["mode"] == "fallback"
+    assert fallback["facecamCenter"] == {"cx": 0.5, "cy": 0.32}
+    assert fallback["facecamBox"]["x"] > 0

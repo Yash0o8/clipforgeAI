@@ -8,6 +8,8 @@ everything else can pass while the exported file is unplayable. They are skipped
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 
 import pytest
 
@@ -502,4 +504,100 @@ def test_facecam_pip_overlay_renders_in_gaming_mode(sample_video, tmp_path):
     render_clip(request)
     info = probe(request.output)
     assert (info.width, info.height) == (320, 180)
+    assert info.has_video
+
+
+def test_failed_export_payload_escapes_zoom_expression_commas(sample_video):
+    """Regression for the ffmpeg 'Trailing garbage after a filter' export bug.
+
+    The failed job used auto-zoom + captions + dead-air removal. Its
+    ``between(t,...)`` commas reached the filtergraph parser unescaped, which
+    split the crop expression into several bogus filters.
+    """
+    request = RenderRequest(
+        source=sample_video,
+        output=Path("output.mp4"),
+        start_sec=2274.54,
+        end_sec=2311.38,
+        aspect_ratio="9:16",
+        resolution="480x854",
+        burn_captions=True,
+        caption_preset_id="split_center",
+        caption_text="kllkkllkl",
+        render_mode="podcast",
+        preview=True,
+        auto_zoom=True,
+        dead_air_removal=True,
+        dead_air_intervals=[{"startSec": 2284.54, "endSec": 2286.54}],
+        hook_banner="RAFTAR HAD TOLD ME THAT",
+        frame_rate=30,
+    )
+
+    graph, maps = _build_filter_graph(request, 480, 854)
+    assert r"between(t\,0.000\,36.840)" in graph
+    assert r"1.0300\,1.0200" in graph
+    # A bare comma inside the crop expression is the exact failure signature.
+    assert "between(t,0.000,36.840)" not in graph
+    assert "[kept_v]" in graph  # dead-air trim must still be applied
+    assert maps == ["-map", "[vout]", "-map", "[kept_a]"]
+
+
+def test_shorts_top_band_centers_captions_and_renders(sample_video, tmp_path):
+    """Auto Shorts stacks face over gameplay and centers the transcript."""
+    request = RenderRequest(
+        source=sample_video,
+        output=tmp_path / "shorts-top.mp4",
+        start_sec=0.5,
+        end_sec=3.0,
+        aspect_ratio="9:16",
+        resolution="240x426",
+        burn_captions=True,
+        caption_preset_id="creator",
+        caption_text="Center transcript caption",
+        render_mode="shorts_facecam",
+        shorts_layout="top_band",
+        face_tracks=[
+            {"t": 1.0, "cx": 0.42, "cy": 0.32, "w": 0.2, "h": 0.2},
+            {"t": 2.0, "cx": 0.44, "cy": 0.34, "w": 0.2, "h": 0.2},
+        ],
+    )
+
+    graph, _ = _build_filter_graph(request, 240, 426)
+    assert "[face][game]vstack=inputs=2" in graph
+    assert "subtitles=" in graph
+    assert graph.index("vstack") < graph.index("subtitles=")
+
+    ass_text = request._ass_path.read_text(encoding="utf-8")  # type: ignore[attr-defined]
+    assert re.search(r",-?1,0,0,0,100,100,0,0,[13],[\d.]+,[\d.]+,5,", ass_text)
+
+    render_clip(request)
+    info = probe(request.output)
+    assert (info.width, info.height) == (240, 426)
+    assert info.has_video
+
+
+def test_shorts_corner_pip_renders(sample_video, tmp_path):
+    """The corner-face variant must overlay a correctly sized face crop."""
+    request = RenderRequest(
+        source=sample_video,
+        output=tmp_path / "shorts-pip.mp4",
+        start_sec=0.5,
+        end_sec=3.0,
+        aspect_ratio="9:16",
+        resolution="240x426",
+        burn_captions=False,
+        render_mode="shorts_facecam",
+        shorts_layout="corner_pip",
+        facecam_box={"x": 0.68, "y": 0.05, "w": 0.28, "h": 0.24},
+        face_tracks=[{"t": 1.0, "cx": 0.48, "cy": 0.38}],
+    )
+
+    graph, _ = _build_filter_graph(request, 240, 426)
+    assert "split=2[shorts_game_src][shorts_face_src]" in graph
+    assert "overlay=162:20" in graph
+    assert "vstack" not in graph
+
+    render_clip(request)
+    info = probe(request.output)
+    assert (info.width, info.height) == (240, 426)
     assert info.has_video

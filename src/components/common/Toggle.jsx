@@ -26,7 +26,7 @@ export function Toggle({ checked, onChange, label, description, disabled = false
         aria-label={label && !id ? label : undefined}
         disabled={disabled}
         onClick={() => onChange(!checked)}
-        className={`relative inline-flex h-5.5 w-10 shrink-0 items-center rounded-full border transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-400 disabled:cursor-not-allowed disabled:opacity-50 ${
+        className={`relative inline-flex h-5.5 w-10 shrink-0 items-center rounded-full border transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 disabled:cursor-not-allowed disabled:opacity-50 ${
           checked ? 'border-brand-500/60 bg-brand-500' : 'border-line-strong bg-ink-750'
         }`}
       >
@@ -54,7 +54,7 @@ export function Checkbox({ checked, onChange, label, description, disabled = fal
           checked={checked}
           disabled={disabled}
           onChange={(event) => onChange(event.target.checked)}
-          className="peer size-4 cursor-pointer appearance-none rounded border border-line-strong bg-ink-925 transition-colors checked:border-brand-500 checked:bg-brand-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-400"
+          className="peer size-4 cursor-pointer appearance-none rounded border border-line-strong bg-ink-925 transition-colors checked:border-brand-500 checked:bg-brand-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300"
         />
         <svg
           aria-hidden

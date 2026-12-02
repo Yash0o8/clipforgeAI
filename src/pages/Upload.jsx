@@ -236,7 +236,7 @@ export function UploadPage() {
                       role="radio"
                       aria-checked={active}
                       onClick={() => setPresetId(preset.id)}
-                      className={`rounded-card border p-3 text-left transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-400 ${
+                      className={`rounded-card border p-3 text-left transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 ${
                         active
                           ? 'border-brand-500 bg-brand-500/10 ring-1 ring-brand-500/30'
                           : 'border-line-strong bg-ink-900 hover:border-brand-500/40 hover:bg-ink-850'

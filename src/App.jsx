@@ -35,7 +35,7 @@ function AppRoutes() {
 
     // Browser UI (address bar, notch) follows the page background.
     const themeColor = document.querySelector('meta[name="theme-color"]');
-    if (themeColor) themeColor.setAttribute('content', isLight ? '#f5f5f8' : '#07070c');
+    if (themeColor) themeColor.setAttribute('content', isLight ? '#f6f5f9' : '#07080f');
   }, [settings.theme]);
 
   // Respect prefers-reduced-motion at the root level.

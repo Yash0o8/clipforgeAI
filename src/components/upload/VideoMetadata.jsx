@@ -38,7 +38,7 @@ export function VideoMetadata({ file, metadata, isReading = false, title, onTitl
               onChange={(event) => onTitleChange(event.target.value)}
               maxLength={80}
               placeholder="Give this project a name"
-              className="h-9 w-full rounded-lg border border-line-strong bg-ink-925 px-3 text-[13px] text-primary placeholder:text-faint focus:border-brand-500 focus:ring-2 focus:ring-brand-500/25 focus:outline-none"
+              className="h-9 w-full rounded-lg border border-line-strong bg-ink-925 px-3 text-[13px] text-primary placeholder:text-faint focus:border-violet-400 focus:ring-2 focus:ring-amber-400/20 focus:outline-none"
             />
           </label>
         )}

@@ -3,13 +3,13 @@ import { useId } from 'react';
 const CONTROL_BASE =
   'w-full rounded-lg border bg-ink-925 px-3 text-sm text-primary placeholder:text-faint ' +
   'transition-[border-color,box-shadow] duration-150 ' +
-  'focus:outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-500/25 ' +
+  'focus:outline-none focus:border-violet-400 focus:ring-2 focus:ring-amber-400/20 ' +
   'disabled:cursor-not-allowed disabled:opacity-55';
 
 function borderClass(error, disabled) {
   if (error) return 'border-danger/50';
   if (disabled) return 'border-line';
-  return 'border-line-strong hover:border-line-hover';
+  return 'border-line-strong hover:border-violet-400/50';
 }
 
 /**

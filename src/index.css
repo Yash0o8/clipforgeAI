@@ -7,75 +7,99 @@
    so the palette can be referenced from JS and SVG as well.
    ========================================================================== */
 @theme {
-  /* --- Surfaces: deep navy-black -> charcoal --------------------------- */
-  --color-ink-950: #07070c;
-  --color-ink-925: #090910;
-  --color-ink-900: #0c0c14;
-  --color-ink-850: #11111b;
-  --color-ink-800: #16161f;
-  --color-ink-750: #1c1c27;
-  --color-ink-700: #232330;
-  --color-ink-600: #2e2e3d;
-  --color-ink-500: #3d3d50;
+  /* --- Surfaces: cinematic ink -> projector-lit charcoal -------------- */
+  --color-ink-950: #07080f;
+  --color-ink-925: #0b0d18;
+  --color-ink-900: #0e1020;
+  --color-ink-850: #121529;
+  --color-ink-800: #171a30;
+  --color-ink-750: #1e223b;
+  --color-ink-700: #282d49;
+  --color-ink-600: #363c5c;
+  --color-ink-500: #4a5172;
 
-  /* --- Accent: electric violet ----------------------------------------- */
-  --color-brand-200: #ddd6fe;
-  --color-brand-300: #c4b5fd;
-  --color-brand-400: #a78bfa;
-  --color-brand-500: #8b5cf6;
-  --color-brand-600: #7c3aed;
-  --color-brand-700: #6d28d9;
-  --color-brand-800: #5b21b6;
+  /* --- Accent 1: violet (the AI layer) --------------------------------- */
+  --color-violet-100: #d8ccff;
+  --color-violet-200: #b3a1ff;
+  --color-violet-300: #9c86ff;
+  --color-violet-400: #8f76ff;
+  --color-violet-500: #7c5cff;
+  --color-violet-600: #6950e6;
+  --color-violet-700: #563fc4;
+  --color-violet-800: #442fa0;
+
+  /* `brand-*` stays as the backwards-compatible alias for violet. */
+  --color-brand-200: var(--color-violet-200);
+  --color-brand-300: var(--color-violet-300);
+  --color-brand-400: var(--color-violet-400);
+  --color-brand-500: var(--color-violet-500);
+  --color-brand-600: var(--color-violet-600);
+  --color-brand-700: var(--color-violet-700);
+  --color-brand-800: var(--color-violet-800);
+
+  /* --- Accent 2: amber (projector / call-to-action light) -------------- */
+  --color-amber-100: #ffd9a1;
+  --color-amber-200: #ffcf85;
+  --color-amber-300: #ffc066;
+  --color-amber-400: #ffb347;
+  --color-amber-500: #ff9f2e;
+  --color-amber-600: #e8891f;
+  --color-amber-700: #c26f13;
 
   /* --- Semantic -------------------------------------------------------- */
   --color-success: #34d399;
-  --color-warning: #fbbf24;
+  --color-warning: #ffb347;
   --color-danger: #f87171;
   --color-info: #60a5fa;
 
   /* --- Text ------------------------------------------------------------ */
-  --color-primary: #f4f4f7;
-  --color-secondary: #9b9bb0;
-  --color-faint: #6b6b80;
+  --color-primary: #f3f1ea;
+  --color-secondary: #a6a7ba;
+  --color-faint: #7c7e95;
 
   /* --- Hairlines ------------------------------------------------------- */
-  --color-line: rgba(255, 255, 255, 0.07);
-  --color-line-strong: rgba(255, 255, 255, 0.13);
+  --color-line: rgba(255, 255, 255, 0.09);
+  --color-line-strong: rgba(255, 255, 255, 0.16);
   /* Border colour for hover states. A literal `white/20` is invisible on a light
      surface, so this has to be a token rather than a hardcoded alpha. */
-  --color-line-hover: rgba(255, 255, 255, 0.22);
+  --color-line-hover: rgba(255, 255, 255, 0.28);
 
   /* Always-dark scrim for chrome laid over video (badges, checkboxes, playhead).
      Deliberately theme-invariant: it sits on picture, not on the page. */
-  --color-scrim: #07070c;
+  --color-scrim: #07080f;
 
   /* Grid ruling behind hero / empty states. */
-  --color-grid-line: rgba(255, 255, 255, 0.035);
+  --color-grid-line: rgba(179, 161, 255, 0.06);
 
   /* --- Typography ------------------------------------------------------ */
   --font-sans:
-    'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue',
-    Arial, sans-serif;
+    'Manrope', 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto,
+    'Helvetica Neue', Arial, sans-serif;
+  --font-display: 'Fraunces', Georgia, 'Times New Roman', serif;
   --font-mono:
     ui-monospace, 'SF Mono', 'Cascadia Code', 'Segoe UI Mono', Menlo, Consolas, monospace;
 
   /* --- Radii ----------------------------------------------------------- */
-  --radius-panel: 0.875rem;
-  --radius-card: 0.75rem;
+  --radius-panel: 1.125rem;
+  --radius-card: 0.875rem;
 
   /* --- Shadows --------------------------------------------------------- */
-  --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px -12px rgba(0, 0, 0, 0.6);
-  --shadow-raised: 0 1px 2px rgba(0, 0, 0, 0.5), 0 16px 40px -16px rgba(0, 0, 0, 0.75);
-  --shadow-glow: 0 0 0 1px rgba(167, 139, 250, 0.22), 0 8px 32px -8px rgba(124, 58, 237, 0.4);
+  --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.5), 0 14px 38px -18px rgba(124, 92, 255, 0.45);
+  --shadow-raised: 0 1px 2px rgba(0, 0, 0, 0.55), 0 20px 52px -20px rgba(124, 92, 255, 0.55);
+  --shadow-glow: 0 0 0 1px rgba(124, 92, 255, 0.28), 0 14px 44px -12px rgba(124, 92, 255, 0.5);
+  --shadow-amber: 0 12px 42px -12px rgba(255, 163, 71, 0.7);
 
   /* --- Motion ---------------------------------------------------------- */
   --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-cinema: cubic-bezier(0.6, 0.05, 0.2, 1);
 
   --animate-shimmer: shimmer 2.4s linear infinite;
   --animate-pulse-ring: pulse-ring 2s ease-out infinite;
   --animate-scan: scan 2.6s var(--ease-out-soft) infinite;
   --animate-float: float 7s ease-in-out infinite;
   --animate-rise: rise 0.5s var(--ease-out-soft) both;
+  --animate-cf-sweep: cf-sweep 3.2s var(--ease-cinema) 0.6s both;
+  --animate-cf-fill: cf-fill 3.2s var(--ease-cinema) 0.6s both;
 
   @keyframes shimmer {
     from {
@@ -87,13 +111,13 @@
   }
   @keyframes pulse-ring {
     0% {
-      box-shadow: 0 0 0 0 rgba(139, 92, 246, 0.4);
+      box-shadow: 0 0 0 0 rgba(124, 92, 255, 0.45);
     }
     70% {
-      box-shadow: 0 0 0 12px rgba(139, 92, 246, 0);
+      box-shadow: 0 0 0 12px rgba(124, 92, 255, 0);
     }
     100% {
-      box-shadow: 0 0 0 0 rgba(139, 92, 246, 0);
+      box-shadow: 0 0 0 0 rgba(124, 92, 255, 0);
     }
   }
   @keyframes scan {
@@ -148,18 +172,28 @@
    chrome over video and stays dark in both themes.
    ========================================================================== */
 [data-theme='light'] {
-  /* Surfaces: near-white page, white panels, grey wells. */
-  --color-ink-950: #f5f5f8;
-  --color-ink-925: #ececf1;
+  /* Surfaces: warm paper with a faint violet cast. */
+  --color-ink-950: #f6f5f9;
+  --color-ink-925: #eeecf3;
   --color-ink-900: #ffffff;
   --color-ink-850: #ffffff;
-  --color-ink-800: #fafafd;
-  --color-ink-750: #eeeef3;
-  --color-ink-700: #e2e2ea;
-  --color-ink-600: #d0d0dc;
-  --color-ink-500: #b4b4c4;
+  --color-ink-800: #faf9fd;
+  --color-ink-750: #efedf4;
+  --color-ink-700: #e3e0ec;
+  --color-ink-600: #d2cee0;
+  --color-ink-500: #b6b0ca;
 
-  /* Accent: darken the brand ramp so it passes contrast on white. */
+  /* Accent: deepen violet so it passes contrast on white. */
+  --color-violet-100: #ede9fe;
+  --color-violet-200: #4c1d95;
+  --color-violet-300: #5b21b6;
+  --color-violet-400: #6d28d9;
+  --color-violet-500: #7c3aed;
+  --color-violet-600: #6d28d9;
+  --color-violet-700: #5b21b6;
+  --color-violet-800: #4c1d95;
+
+  /* Brand aliases must be re-pointed because @theme stored var() references. */
   --color-brand-200: #4c1d95;
   --color-brand-300: #5b21b6;
   --color-brand-400: #6d28d9;
@@ -167,6 +201,15 @@
   --color-brand-600: #6d28d9;
   --color-brand-700: #5b21b6;
   --color-brand-800: #4c1d95;
+
+  /* Amber backgrounds stay luminous; amber-300 is the readable text/focus tone. */
+  --color-amber-100: #fff4df;
+  --color-amber-200: #ffe4b8;
+  --color-amber-300: #a45b06;
+  --color-amber-400: #ffb347;
+  --color-amber-500: #ff9f2e;
+  --color-amber-600: #e8891f;
+  --color-amber-700: #c26f13;
 
   /* Semantic: the dark-theme tints are too pale to read on white. */
   --color-success: #067a4e;
@@ -177,7 +220,7 @@
   /* Text */
   --color-primary: #14141c;
   --color-secondary: #55556a;
-  --color-faint: #82829a;
+  --color-faint: #75758c;
 
   /* Hairlines */
   --color-line: rgba(15, 15, 25, 0.09);
@@ -185,12 +228,13 @@
   --color-line-hover: rgba(15, 15, 25, 0.3);
 
   /* Grid ruling behind hero / empty states. */
-  --color-grid-line: rgba(15, 15, 25, 0.045);
+  --color-grid-line: rgba(76, 29, 149, 0.06);
 
   /* Shadows: light UI needs a tighter, less opaque lift than dark. */
-  --shadow-panel: 0 1px 2px rgba(15, 15, 25, 0.05), 0 8px 24px -14px rgba(15, 15, 25, 0.16);
-  --shadow-raised: 0 1px 2px rgba(15, 15, 25, 0.07), 0 16px 40px -18px rgba(15, 15, 25, 0.22);
-  --shadow-glow: 0 0 0 1px rgba(109, 40, 217, 0.2), 0 8px 32px -10px rgba(109, 40, 217, 0.28);
+  --shadow-panel: 0 1px 2px rgba(15, 15, 25, 0.05), 0 12px 30px -16px rgba(76, 29, 149, 0.2);
+  --shadow-raised: 0 1px 2px rgba(15, 15, 25, 0.07), 0 18px 44px -20px rgba(76, 29, 149, 0.26);
+  --shadow-glow: 0 0 0 1px rgba(109, 40, 217, 0.2), 0 10px 34px -12px rgba(109, 40, 217, 0.28);
+  --shadow-amber: 0 12px 38px -14px rgba(196, 111, 19, 0.35);
 }
 
 /* ==========================================================================
@@ -199,6 +243,18 @@
 @layer base {
   :root {
     color-scheme: dark;
+
+    /* Short aliases used by the cinematic landing/styles and by inline SVGs. */
+    --ink: var(--color-ink-950);
+    --ink-2: var(--color-ink-900);
+    --ink-3: var(--color-ink-800);
+    --violet: var(--color-violet-500);
+    --violet-soft: var(--color-violet-200);
+    --amber: var(--color-amber-400);
+    --amber-soft: var(--color-amber-100);
+    --text: var(--color-primary);
+    --muted: var(--color-secondary);
+    --line: var(--color-line);
   }
 
   [data-theme='light'] {
@@ -220,13 +276,24 @@
 
   body {
     margin: 0;
+    min-height: 100dvh;
     background-color: var(--color-ink-950);
+    /* A quiet projector wash follows the user across every screen. */
+    background-image:
+      radial-gradient(70% 52% at 50% -8%, rgba(255, 179, 71, 0.09), transparent 72%),
+      radial-gradient(52% 42% at 8% 18%, rgba(124, 92, 255, 0.11), transparent 74%),
+      radial-gradient(48% 40% at 94% 30%, rgba(124, 92, 255, 0.07), transparent 76%);
+    background-attachment: fixed;
     color: var(--color-primary);
     font-family: var(--font-sans);
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'ss01';
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
+  }
+
+  [data-theme='light'] body {
+    background-image: none;
   }
 
   /* Never allow a wide child to force a horizontal scrollbar on the page. */
@@ -249,8 +316,8 @@
   }
 
   :focus-visible {
-    outline: 2px solid var(--color-brand-400);
-    outline-offset: 2px;
+    outline: 2px solid var(--color-amber-300);
+    outline-offset: 3px;
     border-radius: 4px;
   }
 
@@ -303,18 +370,145 @@
    Component-level primitives (kept small and composable)
    ========================================================================== */
 @layer components {
-  /* Standard dashboard surface: charcoal panel + hairline border. */
+  /* ======================================================================
+     Cinematic design system: Ink (base) · Violet (AI) · Amber (light)
+     Tokens live in @theme; these classes are the reusable expressions.
+     ====================================================================== */
+  .cf {
+    background-color: var(--ink);
+    color: var(--text);
+    font-family: var(--font-sans);
+    position: relative;
+  }
+
+  /* Only the marketing hero clips its decorative layers. Never put this on
+     the app root: sticky headers, drawers and editor panes need to overflow. */
+  .cf-stage {
+    overflow: hidden;
+  }
+
+  .cf-display {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+  }
+
+  /* Projector glow behind the hero. */
+  .cf-glow {
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 720px;
+    pointer-events: none;
+    background:
+      radial-gradient(60% 50% at 50% 0%, rgba(255, 179, 71, 0.22), transparent 70%),
+      radial-gradient(45% 45% at 15% 30%, rgba(124, 92, 255, 0.28), transparent 70%),
+      radial-gradient(40% 40% at 88% 40%, rgba(124, 92, 255, 0.16), transparent 70%);
+  }
+
+  /* Film grain. Kept below toasts/drawers so it never dulls live feedback. */
+  .cf-grain {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 35;
+    opacity: 0.07;
+    mix-blend-mode: overlay;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+  }
+
+  .cf-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    height: 14px;
+    background: #000;
+    z-index: 36;
+    pointer-events: none;
+  }
+  .cf-bar.top {
+    top: 0;
+  }
+  .cf-bar.bottom {
+    bottom: 0;
+  }
+
+  .cf-card {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.015));
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    backdrop-filter: blur(8px);
+  }
+
+  .cf-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    background: linear-gradient(135deg, var(--amber), #ff8a3d);
+    color: #1a1006;
+    font-weight: 700;
+    border-radius: 12px;
+    padding: 0.85rem 1.3rem;
+    border: 0;
+    cursor: pointer;
+    box-shadow: var(--shadow-amber);
+    transition:
+      transform 0.15s var(--ease-out-soft),
+      box-shadow 0.15s var(--ease-out-soft);
+  }
+  .cf-btn:hover:not(:disabled) {
+    transform: translateY(-1px);
+    box-shadow: 0 14px 44px -8px rgba(255, 160, 60, 0.78);
+  }
+  .cf-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+    transform: none;
+  }
+
+  .cf-ghost {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 0.45rem 0.9rem;
+    color: var(--text);
+    transition:
+      border-color 0.15s var(--ease-out-soft),
+      color 0.15s var(--ease-out-soft);
+  }
+  .cf-ghost:hover {
+    border-color: var(--violet);
+    color: var(--violet-soft);
+  }
+  .cf :focus-visible {
+    outline: 2px solid var(--amber);
+    outline-offset: 3px;
+  }
+
+  /* Editor mock: the one memorable moment — the playhead sweeps once on load. */
+  .cf-playhead {
+    animation: var(--animate-cf-sweep);
+  }
+  .cf-clip-in {
+    animation: var(--animate-cf-fill);
+    transform-origin: left;
+  }
+
+  /* Standard dashboard surface: translucent ink panel + hairline border. */
   .panel {
-    background-color: var(--color-ink-850);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.015));
     border: 1px solid var(--color-line);
     border-radius: var(--radius-panel);
+    backdrop-filter: blur(8px);
   }
 
   .panel-raised {
-    background-color: var(--color-ink-800);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.065), rgba(255, 255, 255, 0.022));
     border: 1px solid var(--color-line);
     border-radius: var(--radius-panel);
     box-shadow: var(--shadow-panel);
+    backdrop-filter: blur(12px);
   }
 
   /* Inset well used for previews, timelines and code-like blocks. */
@@ -377,7 +571,12 @@
 
   /* Clipboard-safe gradient headline treatment. */
   .gradient-text {
-    background-image: linear-gradient(120deg, var(--color-primary) 8%, var(--color-brand-400) 58%, var(--color-brand-500));
+    background-image: linear-gradient(
+      120deg,
+      var(--color-primary) 8%,
+      var(--color-violet-300) 54%,
+      var(--color-amber-300)
+    );
     -webkit-background-clip: text;
     background-clip: text;
     color: transparent;
@@ -412,6 +611,39 @@
 }
 
 /* ==========================================================================
+   Cinematic keyframes
+   ========================================================================== */
+@keyframes cf-sweep {
+  from {
+    left: 4%;
+  }
+  to {
+    left: 62%;
+  }
+}
+
+@keyframes cf-fill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+/* Light theme surfaces: keep the glassy shape, drop the dark translucency. */
+[data-theme='light'] .cf-card,
+[data-theme='light'] .panel,
+[data-theme='light'] .panel-raised {
+  background: var(--color-ink-900);
+  backdrop-filter: none;
+}
+
+[data-theme='light'] .cf-grain {
+  opacity: 0.035;
+}
+
+/* ==========================================================================
    Motion preferences
    --------------------------------------------------------------------------
    `.reduce-motion` is set by `App.jsx` from the Settings toggle. Both this
@@ -427,6 +659,17 @@
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
+
+  .cf-playhead,
+  .cf-clip-in {
+    animation: none !important;
+  }
+  .cf-playhead {
+    left: 62% !important;
+  }
+  .cf-clip-in {
+    transform: none !important;
+  }
 }
 
 .reduce-motion *,
@@ -436,4 +679,15 @@
   animation-iteration-count: 1 !important;
   transition-duration: 0.001ms !important;
   scroll-behavior: auto !important;
+}
+
+.reduce-motion .cf-playhead,
+.reduce-motion .cf-clip-in {
+  animation: none !important;
+}
+.reduce-motion .cf-playhead {
+  left: 62% !important;
+}
+.reduce-motion .cf-clip-in {
+  transform: none !important;
 }

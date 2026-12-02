@@ -30,8 +30,8 @@ export function MobileNavigation() {
               <NavLink
                 to={item.to}
                 className={({ isActive }) =>
-                  `relative flex flex-col items-center gap-1 px-1 pt-2.5 pb-2 text-[10.5px] font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-400 ${
-                    isActive ? 'text-brand-400' : 'text-faint hover:text-secondary'
+                  `relative flex flex-col items-center gap-1 px-1 pt-2.5 pb-2 text-[10.5px] font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-amber-300 ${
+                    isActive ? 'text-amber-300' : 'text-faint hover:text-secondary'
                   }`
                 }
               >
@@ -40,7 +40,7 @@ export function MobileNavigation() {
                     <Icon aria-hidden className="size-5" />
                     <span className="truncate">{item.label.replace('Create Clips', 'Create')}</span>
                     {isActive && (
-                      <span aria-hidden className="absolute bottom-0 h-0.5 w-8 rounded-t bg-brand-500" />
+                      <span aria-hidden className="absolute bottom-0 h-0.5 w-8 rounded-t bg-amber-400" />
                     )}
                   </>
                 )}

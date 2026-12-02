@@ -166,7 +166,7 @@ function GlobalSearch({ onNavigate }) {
           aria-activedescendant={
             highlightedResult ? `${listboxId}-option-${highlightedIndex}` : undefined
           }
-          className="h-9 w-full rounded-lg border border-line-strong bg-ink-900 pl-9 pr-9 text-[13px] text-primary placeholder:text-faint transition-colors hover:border-line-hover focus:border-brand-500 focus:ring-2 focus:ring-brand-500/25 focus:outline-none"
+          className="h-9 w-full rounded-lg border border-line-strong bg-ink-900 pl-9 pr-9 text-[13px] text-primary placeholder:text-faint transition-colors hover:border-line-hover focus:border-violet-400 focus:ring-2 focus:ring-amber-400/20 focus:outline-none"
         />
         {query && (
           <button
@@ -219,7 +219,7 @@ function GlobalSearch({ onNavigate }) {
                       type="button"
                       onClick={() => go(result.to)}
                       className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors ${
-                        highlighted ? 'bg-ink-750' : 'hover:bg-ink-750'
+                        highlighted ? 'bg-violet-500/12' : 'hover:bg-ink-750'
                       }`}
                     >
                       <FolderClosed aria-hidden className="size-4 shrink-0 text-faint" />
@@ -257,7 +257,7 @@ function GlobalSearch({ onNavigate }) {
                       type="button"
                       onClick={() => go(result.to)}
                       className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors ${
-                        highlighted ? 'bg-ink-750' : 'hover:bg-ink-750'
+                        highlighted ? 'bg-violet-500/12' : 'hover:bg-ink-750'
                       }`}
                     >
                       <Scissors aria-hidden className="size-4 shrink-0 text-faint" />
@@ -321,7 +321,7 @@ function NotificationBell() {
       >
         <Bell className="size-4" />
         {unreadCount > 0 && (
-          <span className="absolute top-1 right-1 flex size-3.5 items-center justify-center rounded-full bg-brand-500 ring-2 ring-ink-900">
+          <span className="absolute top-1 right-1 flex size-3.5 items-center justify-center rounded-full bg-amber-400 ring-2 ring-ink-900">
             <span className="tabular text-[9px] font-bold text-white">
               {unreadCount > 9 ? '9+' : unreadCount}
             </span>
@@ -406,7 +406,7 @@ export function Header({ onOpenSidebar }) {
           aria-label={`Account settings for ${profile.name}`}
           className="hidden items-center gap-2.5 rounded-lg border border-line-strong bg-ink-900 py-1 pr-3 pl-1 transition-colors hover:border-line-hover sm:flex"
         >
-          <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-brand-400 to-brand-700 text-[11px] font-bold text-white">
+          <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-violet-400 to-amber-500 text-[11px] font-bold text-[#1a1006]">
             {initials(profile.name)}
           </span>
           <span className="min-w-0">

@@ -202,8 +202,10 @@ export function ConfirmDialog({
             type="button"
             onClick={onConfirm}
             disabled={busy}
-            className={`h-9 rounded-lg px-3.5 text-[13px] font-semibold text-white transition-colors disabled:opacity-50 ${
-              tone === 'danger' ? 'bg-danger hover:bg-danger/80' : 'bg-brand-500 hover:bg-brand-400'
+            className={`h-9 rounded-lg px-3.5 text-[13px] font-semibold transition-colors disabled:opacity-50 ${
+              tone === 'danger'
+                ? 'bg-danger text-white hover:bg-danger/80'
+                : 'bg-gradient-to-br from-amber-400 to-amber-500 text-[#1a1006] hover:from-amber-300 hover:to-amber-400'
             }`}
           >
             {confirmLabel}

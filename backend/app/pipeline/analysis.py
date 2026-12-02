@@ -188,6 +188,46 @@ def suggest_facecam_box(face_tracks: list[dict[str, Any]]) -> dict[str, float] |
     }
 
 
+def suggest_shorts_layout(face_tracks: list[dict[str, Any]]) -> dict[str, Any]:
+    """Suggest an automatic Shorts face/gameplay composition.
+
+    The renderer reads `faceTracks` directly for the crop, so this is primarily
+    an explainable status object for the editor UI: it tells us whether the
+    layout came from a real detection or from the safe fallback.
+    """
+    pts = [t for t in face_tracks if isinstance(t, dict)]
+    good = [t for t in pts if float(t.get("confidence", 0.0) or 0.0) >= 0.45]
+    use = good or pts
+    if len(use) >= 2:
+        avg_conf = sum(float(t.get("confidence", 0.0) or 0.0) for t in use) / len(use)
+    elif use:
+        avg_conf = float(use[0].get("confidence", 0.0) or 0.0)
+    else:
+        avg_conf = 0.0
+
+    if use and avg_conf >= 0.4:
+        cx = sum(float(t.get("cx", 0.5) or 0.5) for t in use) / len(use)
+        cy = sum(float(t.get("cy", 0.42) or 0.42) for t in use) / len(use)
+        return {
+            "mode": "detected",
+            "confidence": round(min(1.0, avg_conf), 4),
+            "facecamCenter": {
+                "cx": round(min(0.85, max(0.15, cx)), 4),
+                "cy": round(min(0.8, max(0.15, cy)), 4),
+            },
+            "facecamBox": suggest_facecam_box(use)
+            or {"x": 0.72, "y": 0.04, "w": 0.26, "h": 0.26},
+            "gameplayCenter": {"cx": 0.5, "cy": 0.5},
+        }
+    return {
+        "mode": "fallback",
+        "confidence": 0.0,
+        "facecamCenter": {"cx": 0.5, "cy": 0.32},
+        "facecamBox": {"x": 0.72, "y": 0.04, "w": 0.26, "h": 0.26},
+        "gameplayCenter": {"cx": 0.5, "cy": 0.5},
+    }
+
+
 def detect_face_tracks(
     source: Path,
     *,

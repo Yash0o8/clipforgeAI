@@ -4,14 +4,19 @@ import { Loader } from 'lucide-react';
 /* Variant -> classes. Kept flat so the scale stays consistent everywhere. */
 const VARIANTS = {
   primary:
-    'bg-brand-500 text-white shadow-[0_1px_0_rgba(255,255,255,0.12)_inset] hover:bg-brand-400 active:bg-brand-600 disabled:hover:bg-brand-500',
+    'bg-gradient-to-br from-amber-400 via-amber-400 to-amber-500 text-[#1a1006] font-bold ' +
+    'shadow-[0_10px_32px_-12px_rgba(255,163,71,0.7)] hover:from-amber-300 hover:to-amber-400 ' +
+    'hover:shadow-[0_14px_40px_-10px_rgba(255,163,71,0.85)] active:from-amber-500 active:to-amber-600 ' +
+    'disabled:hover:from-amber-400 disabled:hover:to-amber-500',
   secondary:
-    'bg-ink-800 text-primary border border-line-strong hover:bg-ink-750 hover:border-line-hover active:bg-ink-800',
-  ghost: 'bg-transparent text-secondary hover:bg-ink-800 hover:text-primary active:bg-ink-850',
-  subtle: 'bg-brand-500/12 text-brand-400 border border-brand-500/25 hover:bg-brand-500/20 hover:text-brand-300',
+    'bg-ink-800/90 text-primary border border-line-strong hover:bg-ink-750 hover:border-violet-400/60 active:bg-ink-800',
+  ghost:
+    'bg-transparent text-secondary hover:bg-ink-800/70 hover:text-violet-200 active:bg-ink-850',
+  subtle:
+    'bg-violet-500/12 text-violet-200 border border-violet-400/25 hover:bg-violet-500/20 hover:text-violet-100',
   danger: 'bg-danger/12 text-danger border border-danger/30 hover:bg-danger/20 hover:text-danger/80',
   outline:
-    'bg-transparent text-primary border border-line-strong hover:bg-ink-850 hover:border-brand-500/50',
+    'bg-transparent text-primary border border-line-strong hover:bg-ink-850 hover:border-amber-400/60',
 };
 
 const SIZES = {
@@ -24,7 +29,7 @@ const SIZES = {
 const BASE =
   'relative inline-flex select-none items-center justify-center whitespace-nowrap font-medium ' +
   'transition-[background-color,border-color,color,transform,box-shadow] duration-150 ' +
-  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-400 ' +
+  'focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-amber-300 ' +
   'disabled:pointer-events-none disabled:opacity-45 active:translate-y-px';
 
 /**

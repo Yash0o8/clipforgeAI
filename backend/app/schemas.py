@@ -35,8 +35,15 @@ CaptionPresetId = Literal[
     "split_center",
 ]
 CaptionPosition = Literal["top", "center", "lower", "divider"]
-RenderMode = Literal["default", "podcast", "split_screen", "gaming"]
-ProjectPresetId = Literal["podcast", "split_screen", "gaming", "custom"]
+RenderMode = Literal["default", "podcast", "split_screen", "gaming", "shorts_facecam"]
+ShortsLayout = Literal["top_band", "corner_pip"]
+ProjectPresetId = Literal[
+    "podcast",
+    "split_screen",
+    "gaming",
+    "shorts_facecam",
+    "custom",
+]
 
 VALID_RESOLUTIONS = ("1080x1920", "1080x1080", "1920x1080", "720x1280", "854x480", "480x854")
 
@@ -93,6 +100,7 @@ class RenderSettings(CamelModel):
     burnCaptions: bool = True
     lastExportedAt: str | None = None
     renderMode: RenderMode = "default"
+    shortsLayout: ShortsLayout | None = None
     presetId: ProjectPresetId | None = None
     backgroundAssetId: str | None = None
     preview: bool = False
@@ -183,6 +191,7 @@ class ExportRequest(CamelModel):
     captionSegments: list[dict[str, Any]] | None = None
     burnCaptions: bool = True
     renderMode: RenderMode | None = None
+    shortsLayout: ShortsLayout | None = None
     presetId: ProjectPresetId | None = None
     backgroundAssetId: str | None = None
     preview: bool = False

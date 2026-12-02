@@ -43,7 +43,7 @@ export function SegmentedControl({
             aria-checked={selected}
             title={option.title}
             onClick={() => onChange(option.value)}
-            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-[6px] font-medium whitespace-nowrap transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-brand-400 ${
+            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-[6px] font-medium whitespace-nowrap transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber-300 ${
               SIZES[size] ?? SIZES.md
             } ${
               selected

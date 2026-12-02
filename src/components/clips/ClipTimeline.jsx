@@ -320,7 +320,7 @@ export function ClipTimeline({
               if (event.key === 'Enter') event.currentTarget.blur();
             }}
             aria-label="Clip start time in seconds"
-            className="tabular w-20 rounded border border-line bg-ink-925 px-1.5 py-0.5 text-[11px] text-secondary focus-visible:outline-2 focus-visible:outline-brand-400"
+            className="tabular w-20 rounded border border-line bg-ink-925 px-1.5 py-0.5 text-[11px] text-secondary focus-visible:outline-2 focus-visible:outline-amber-300"
           />
         </label>
         <label className="flex items-center gap-1.5">
@@ -341,7 +341,7 @@ export function ClipTimeline({
               if (event.key === 'Enter') event.currentTarget.blur();
             }}
             aria-label="Clip end time in seconds"
-            className="tabular w-20 rounded border border-line bg-ink-925 px-1.5 py-0.5 text-[11px] text-secondary focus-visible:outline-2 focus-visible:outline-brand-400"
+            className="tabular w-20 rounded border border-line bg-ink-925 px-1.5 py-0.5 text-[11px] text-secondary focus-visible:outline-2 focus-visible:outline-amber-300"
           />
         </label>
         <span className="tabular ml-auto">
@@ -360,7 +360,7 @@ export function ClipTimeline({
         aria-valuetext={`${formatClock(playheadSec ?? startSec)} of clip`}
         onPointerDown={onTrackPointerDown}
         onKeyDown={onTrackKeyDown}
-        className="group relative h-14 cursor-crosshair touch-none select-none overflow-hidden rounded-md bg-ink-925 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-400 sm:h-12"
+        className="group relative h-14 cursor-crosshair touch-none select-none overflow-hidden rounded-md bg-ink-925 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 sm:h-12"
       >
         {/* Visible ruler with labelled ticks, so a trim point has a reference. */}
         <div aria-hidden className="absolute inset-x-0 top-0 flex justify-between px-0">
@@ -434,7 +434,7 @@ export function ClipTimeline({
               tabIndex={0}
               onPointerDown={startDrag(edge)}
               onKeyDown={onHandleKeyDown(edge)}
-              className="absolute inset-y-0 z-10 flex w-10 -translate-x-1/2 cursor-ew-resize items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-400 sm:w-5"
+              className="absolute inset-y-0 z-10 flex w-10 -translate-x-1/2 cursor-ew-resize items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 sm:w-5"
               style={{ left: `${toPercent(value)}%` }}
             >
               <span
