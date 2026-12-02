@@ -729,7 +729,7 @@ export function ClipPreview({
 
           {/* Source chip: a finished render already has captions baked in. */}
           <span className="tabular absolute top-2 left-2 z-20 rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white/80 backdrop-blur-sm">
-            {renderReady ? 'Rendered' : 'Preview'}
+            {renderReady ? 'Exact preview' : 'Draft preview'}
           </span>
 
           {/* Duration chip, bottom-left. */}

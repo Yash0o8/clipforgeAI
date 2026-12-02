@@ -8,6 +8,7 @@ import {
   Copy,
   Download,
   Loader2,
+  RefreshCw,
   RotateCcw,
   Save,
   Shuffle,
@@ -228,10 +229,15 @@ export function ClipEditor({ clipId }) {
   const [activeJobKind, setActiveJobKind] = useState(null);
   const [isDownloading, setIsDownloading] = useState(false);
   const [exportHistoryError, setExportHistoryError] = useState(null);
+  const [exportHistoryReady, setExportHistoryReady] = useState(false);
   const [vaultError, setVaultError] = useState(null);
   const [vaultItems, setVaultItems] = useState([]);
   const [vaultCategory, setVaultCategory] = useState('all');
   const abortExportRef = useRef(null);
+  // Auto-applied exact previews are attempted once per composition. A failed
+  // preview keeps the fast draft view and can be retried explicitly.
+  const autoPreviewAttemptsRef = useRef(new Set());
+  const queueRenderRef = useRef(null);
   // Completion callbacks outlive the render that started them; read the newest
   // clip/draft state so a late job cannot overwrite edits made in the meantime.
   const latestClipRef = useRef(clip);
@@ -333,6 +339,9 @@ export function ClipEditor({ clipId }) {
         if (!signal.aborted) {
           setExportHistoryError(error?.message ?? 'Render history could not be loaded.');
         }
+      })
+      .finally(() => {
+        if (!signal.aborted) setExportHistoryReady(true);
       });
 
     return () => controller.abort();
@@ -357,11 +366,21 @@ export function ClipEditor({ clipId }) {
     previewJob?.status === 'complete' &&
     Boolean(previewJob?.streamUrl ?? previewJob?.url) &&
     previewSignature === renderSignature(expectedRender);
+  // The preview render always carries the preview watermark, so this is the
+  // fingerprint an auto-generated exact preview must reproduce.
+  const exactPreviewSignature = useMemo(
+    () =>
+      renderSignature(
+        renderSignatureSource(draft, { preview: true, forceWatermark: watermarkRequired })
+      ),
+    [draft, watermarkRequired]
+  );
   const sourceUrl = isRenderReady
     ? resolveUrl(previewJob.streamUrl ?? previewJob.url)
     : (project?.objectUrl ? resolveUrl(project.objectUrl) : null);
 
   const durationSec = (draft?.endSec ?? 0) - (draft?.startSec ?? 0);
+  const isExactPreviewRendering = isExporting && Boolean(job?.preview);
 
   // Hoisted so the callbacks below depend on plain values rather than on
   // optional chains the compiler cannot narrow inside a closure.
@@ -540,7 +559,7 @@ export function ClipEditor({ clipId }) {
 
   /** Poll the render job until it finishes, fails or is cancelled. */
   const watchExport = useCallback(
-    async (jobId, savedClip) => {
+    async (jobId, savedClip, submittedSignature) => {
       const controller = new AbortController();
       abortExportRef.current = controller;
       const { signal } = controller;
@@ -578,13 +597,17 @@ export function ClipEditor({ clipId }) {
           if (fresh.status === 'complete') {
             const currentClip = latestClipRef.current ?? savedClip;
             setPreviewJob(normalized);
+            // Fingerprint the clip that was actually submitted. If the creator
+            // edited while the worker was busy, the preview must stay in draft
+            // mode instead of claiming an already-stale render matches.
             setPreviewSignature(
-              renderSignature(
-                renderSignatureSource(currentClip, {
-                  preview: Boolean(normalized.preview),
-                  forceWatermark: watermarkRequired,
-                })
-              )
+              submittedSignature ||
+                renderSignature(
+                  renderSignatureSource(savedClip ?? currentClip, {
+                    preview: Boolean(normalized.preview),
+                    forceWatermark: watermarkRequired,
+                  })
+                )
             );
             // Do not force a status or settings over edits the creator made
             // while the worker was busy.
@@ -623,7 +646,7 @@ export function ClipEditor({ clipId }) {
   );
 
   /** Queue the render and follow it to completion. */
-  const queueRender = async (overrides = {}) => {
+  const queueRender = async (overrides = {}, { saveFirst = true } = {}) => {
     if (isExporting) return;
 
     const wantsPreview = overrides.preview ?? draft?.export?.preview ?? false;
@@ -642,9 +665,15 @@ export function ClipEditor({ clipId }) {
 
     let saved;
     try {
-      // Persist the creator's real settings only. Preview overrides below are
-      // job-specific and never rewrite the saved HD configuration.
-      saved = await save();
+      if (!saveFirst && !isDirty) {
+        // Background previews must not rewrite an unchanged clip. The stored
+        // clip is already the exact composition the creator saved.
+        saved = clip;
+      } else {
+        // Persist the creator's real settings only. Preview overrides below are
+        // job-specific and never rewrite the saved HD configuration.
+        saved = await save();
+      }
     } catch (error) {
       setIsExporting(false);
       toast.error('Could not save render settings', { body: error?.message ?? 'Please try again.' });
@@ -659,6 +688,14 @@ export function ClipEditor({ clipId }) {
     const preview = Boolean(exportSettings.preview);
     const resolution = matchingResolution(saved.aspectRatio, exportSettings.resolution, preview);
     const exportSettingsForJob = { ...exportSettings, resolution };
+    // Fingerprint the submission itself so a completed preview is accepted even
+    // if the server normalises a field on the way back.
+    const submittedSignature = renderSignature(
+      renderSignatureSource(
+        { ...saved, export: exportSettingsForJob },
+        { preview, forceWatermark: watermarkRequired }
+      )
+    );
 
     setJob({ status: 'queued', progress: 0, preview, jobId: null });
 
@@ -703,7 +740,7 @@ export function ClipEditor({ clipId }) {
       };
       trackExport(tracked);
       setJob(tracked);
-      watchExport(key, saved);
+      watchExport(key, saved, submittedSignature);
     } catch (error) {
       setIsExporting(false);
       setJob(null);
@@ -728,6 +765,41 @@ export function ClipEditor({ clipId }) {
   const onRerenderCaptions = () => {
     queueRender({ captionOnly: true, burnCaptions: true, preview: Boolean(job?.preview) });
   };
+
+  // Background previews are queued from an effect, where the latest closure is
+  // the only correct one. Storing it in a ref keeps the effect from re-running
+  // on every render.
+  queueRenderRef.current = queueRender;
+
+  /**
+   * Keep the preview pixel-faithful without the creator pressing anything.
+   *
+   * Once the stored composition has no matching render, queue one low-res
+   * preview so the player shows the same frames the HD export will encode.
+   * Runs only on a saved draft (never silently saving edits), once per
+   * composition, and never while another render is in flight.
+   */
+  const canAutoPreview =
+    exportHistoryReady && !exportHistoryError && canExport && !isDirty && !isExporting && !isRenderReady;
+
+  useEffect(() => {
+    if (!canAutoPreview) return undefined;
+    if (autoPreviewAttemptsRef.current.has(exactPreviewSignature)) return undefined;
+    const timer = setTimeout(() => {
+      if (autoPreviewAttemptsRef.current.has(exactPreviewSignature)) return;
+      autoPreviewAttemptsRef.current.add(exactPreviewSignature);
+      queueRenderRef.current?.(
+        {
+          preview: true,
+          watermark: true,
+          resolution: PREVIEW_RESOLUTIONS[draft?.aspectRatio] ?? PREVIEW_RESOLUTIONS['9:16'],
+          frameRate: 30,
+        },
+        { saveFirst: false }
+      );
+    }, 900);
+    return () => clearTimeout(timer);
+  }, [canAutoPreview, exactPreviewSignature, draft?.aspectRatio]);
 
   /** Stop a queued or running render. */
   const onCancelExport = useCallback(async () => {
@@ -889,7 +961,7 @@ export function ClipEditor({ clipId }) {
             </div>
 
             {/* Transport */}
-            <div className="flex items-center gap-2 border-t border-line px-4 py-3 sm:px-5">
+            <div className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-3 sm:px-5">
               <Button
                 size="sm"
                 variant="secondary"
@@ -934,7 +1006,42 @@ export function ClipEditor({ clipId }) {
                 <Captions aria-hidden className="size-4" />
               </IconButton>
 
-              <p className="tabular ml-auto text-[12px] text-secondary">
+              <IconButton
+                label={isRenderReady ? 'Refresh exact preview' : 'Render exact preview'}
+                variant="ghost"
+                onClick={onExportPreview}
+                disabled={isExporting || !canExport}
+                title={
+                  !canExport
+                    ? 'The project is still processing'
+                    : isDirty
+                      ? 'Saves the clip and renders an exact preview'
+                      : 'Render the exact export frames'
+                }
+              >
+                {isExactPreviewRendering ? (
+                  <Loader2 aria-hidden className="size-4 animate-spin" />
+                ) : (
+                  <RefreshCw aria-hidden className="size-4" />
+                )}
+              </IconButton>
+
+              <span className="tabular ml-auto flex items-center gap-2 text-[11px]">
+                {isExactPreviewRendering ? (
+                  <span className="flex items-center gap-1 text-brand-200">
+                    <Loader2 aria-hidden className="size-3 animate-spin" />
+                    Rendering exact preview…
+                  </span>
+                ) : isRenderReady ? (
+                  <span className="text-success">Exact preview</span>
+                ) : isDirty ? (
+                  <span className="text-warning">Draft — save to refresh</span>
+                ) : (
+                  <span className="text-faint">Draft preview</span>
+                )}
+              </span>
+
+              <p className="tabular text-[12px] text-secondary">
                 {formatClock(Math.max(0, playhead - draft.startSec))} /{' '}
                 {formatClock(durationSec)}
               </p>
